@@ -31,6 +31,7 @@ class _AdminShellState extends State<AdminShell> {
     (Icons.storefront_rounded, 'Merchants'),
     (Icons.receipt_long_rounded, 'Payments'),
     (Icons.tune_rounded, 'Fees and limits'),
+    (Icons.admin_panel_settings_rounded, 'Admins'),
   ];
 
   @override
@@ -109,7 +110,8 @@ class _AdminShellState extends State<AdminShell> {
               0 => AdminOverview(key: ValueKey('o$t'), onOpen: (i) => setState(() => _page = i)),
               1 => MerchantsPage(key: ValueKey('m$t')),
               2 => AllPaymentsPage(key: ValueKey('p$t')),
-              _ => const FeesPage(),
+              3 => const FeesPage(),
+              _ => const AdminsPage(),
             },
           ),
         ),
@@ -698,7 +700,7 @@ class _FeesPageState extends State<FeesPage> {
 
   @override
   Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const PageTitle('Fees and limits', sub: 'Changes apply to new payments only'),
+        const PageTitle('Fees and limits', sub: 'Changes apply to new payments only. Only a main admin can save.'),
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
           child: CardBox(
@@ -714,4 +716,194 @@ class _FeesPageState extends State<FeesPage> {
           ),
         ),
       ]);
+}
+
+// ---------------------------------------------------------------------
+class AdminsPage extends StatefulWidget {
+  const AdminsPage({super.key});
+
+  @override
+  State<AdminsPage> createState() => _AdminsPageState();
+}
+
+class _AdminsPageState extends State<AdminsPage> {
+  List<Map<String, dynamic>>? _rows;
+  bool _main = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await Future.wait([sb.rpc('sp_admin_list'), sb.rpc('sp_is_main_admin')]);
+      if (!mounted) return;
+      setState(() {
+        _rows = [for (final e in r[0] as List) Map<String, dynamic>.from(e)];
+        _main = r[1] == true;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _rows = []);
+        toast(context, errText(e), error: true);
+      }
+    }
+  }
+
+  Future<void> _add() async {
+    final ok = await showDialog<bool>(context: context, builder: (_) => const _AddAdminDialog());
+    if (ok == true) _load();
+  }
+
+  Future<void> _setRole(Map r, String role) async {
+    try {
+      await sb.rpc('sp_admin_add', params: {'p_account': r['account'], 'p_role': role});
+      if (mounted) toast(context, role == 'main' ? 'Now a main admin' : 'Now an admin');
+      _load();
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+  }
+
+  Future<void> _remove(Map r) async {
+    final me = r['is_me'] == true;
+    final yes = await confirm(
+      context,
+      me ? 'Remove yourself?' : 'Remove ${r['name']}?',
+      me ? 'You will lose access to this admin dashboard.' : 'They will lose access to this admin dashboard.',
+      ok: 'Remove',
+      danger: true,
+    );
+    if (!yes) return;
+    try {
+      await sb.rpc('sp_admin_remove', params: {'p_user': r['user_id']});
+      if (!mounted) return;
+      toast(context, 'Admin removed');
+      if (me) {
+        web.window.location.reload();
+        return;
+      }
+      _load();
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _rows;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      PageTitle('Admins',
+          sub: 'Main admins can add and remove admins and change fees. Admins review merchants.',
+          action: _main ? PrimaryButton('Add admin', _add, icon: Icons.person_add_alt_1_rounded) : null),
+      CardBox(
+        child: rows == null
+            ? const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(color: brand)))
+            : rows.isEmpty
+                ? const Empty(Icons.admin_panel_settings_rounded, 'No admins', '')
+                : Column(children: [
+                    for (final r in rows)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        child: Row(children: [
+                          CircleAvatar(
+                            backgroundColor: tint,
+                            child: Text('${r['name'] ?? '?'}'.characters.first.toUpperCase(),
+                                style: const TextStyle(color: brand, fontWeight: FontWeight.w800)),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              Text('${r['name']}${r['is_me'] == true ? '  (you)' : ''}',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: ink, fontWeight: FontWeight.w700)),
+                              Text('${r['account'] ?? ''} · added ${when(r['added_at'])}',
+                                  style: const TextStyle(color: soft, fontSize: 12.5)),
+                            ]),
+                          ),
+                          StatusChip(r['role'] == 'main' ? 'Main admin' : 'Admin'),
+                          if (_main)
+                            PopupMenuButton<String>(
+                              icon: const Icon(Icons.more_vert_rounded, color: soft),
+                              onSelected: (v) => v == 'remove' ? _remove(r) : _setRole(r, v),
+                              itemBuilder: (_) => [
+                                if (r['role'] != 'main') const PopupMenuItem(value: 'main', child: Text('Make main admin')),
+                                if (r['role'] == 'main') const PopupMenuItem(value: 'admin', child: Text('Make admin only')),
+                                const PopupMenuItem(value: 'remove', child: Text('Remove', style: TextStyle(color: red))),
+                              ],
+                            ),
+                        ]),
+                      ),
+                  ]),
+      ),
+    ]);
+  }
+}
+
+class _AddAdminDialog extends StatefulWidget {
+  const _AddAdminDialog();
+
+  @override
+  State<_AddAdminDialog> createState() => _AddAdminDialogState();
+}
+
+class _AddAdminDialogState extends State<_AddAdminDialog> {
+  final _acc = TextEditingController();
+  String _role = 'admin';
+  bool _busy = false;
+  String? _error;
+
+  Future<void> _save() async {
+    final a = _acc.text.trim().toUpperCase();
+    if (!RegExp(r'^SFZ[0-9A-Z]{4,20}$').hasMatch(a)) {
+      setState(() => _error = 'Enter a SchatzWallet account number (SFZ…)');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await sb.rpc('sp_admin_add', params: {'p_account': a, 'p_role': _role});
+      if (mounted) {
+        toast(context, 'Admin added');
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = errText(e));
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Add admin'),
+        content: SizedBox(
+          width: 440,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            TextField(
+              controller: _acc,
+              autofocus: true,
+              textCapitalization: TextCapitalization.characters,
+              decoration: field('SchatzWallet account number', hint: 'SFZ…', icon: Icons.account_balance_wallet_rounded),
+            ),
+            const SizedBox(height: 12),
+            RadioGroup<String>(
+              groupValue: _role,
+              onChanged: (v) => setState(() => _role = v ?? 'admin'),
+              child: const Column(children: [
+                RadioListTile(value: 'admin', title: Text('Admin'), subtitle: Text('Reviews merchants and sees payments')),
+                RadioListTile(value: 'main', title: Text('Main admin'), subtitle: Text('Also adds or removes admins and changes fees')),
+              ]),
+            ),
+            if (_error != null) Text(_error!, style: const TextStyle(color: red)),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          PrimaryButton('Add', _save, busy: _busy),
+        ],
+      );
 }

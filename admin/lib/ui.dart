@@ -77,6 +77,8 @@ class StatusChip extends StatelessWidget {
       'expired' => (const Color(0xFFF1F1F4), soft, 'Expired'),
       'suspended' => (const Color(0xFFFDECEC), red, 'Suspended'),
       'rejected' => (const Color(0xFFFDECEC), red, 'Rejected'),
+      'Main admin' => (tint, brand, 'Main admin'),
+      'Admin' => (const Color(0xFFF1F1F4), ink, 'Admin'),
       _ => (const Color(0xFFFDECEC), red, status.isEmpty ? '-' : status[0].toUpperCase() + status.substring(1)),
     };
     return Container(

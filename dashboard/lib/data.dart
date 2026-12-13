@@ -202,6 +202,13 @@ class Repo {
         'reason': reason.trim().isEmpty ? null : reason.trim(),
       });
 
+  static Future<Map<String, dynamic>> createLink(String merchantId, num amount, String description) =>
+      _edge('dashboard/create-link', {
+        'merchant_id': merchantId,
+        'amount': amount,
+        'description': description.trim().isEmpty ? null : description.trim(),
+      });
+
   static Future<Map<String, dynamic>> testWebhook(String merchantId) =>
       _edge('dashboard/test-webhook', {'merchant_id': merchantId});
 

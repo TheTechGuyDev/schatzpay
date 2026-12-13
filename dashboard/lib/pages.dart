@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:web/web.dart' as web;
 
 import 'config.dart';
 import 'data.dart';
+import 'kyc.dart';
 import 'ui.dart';
 
 // ===================================================================
@@ -79,16 +81,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                             }, icon: Icons.refresh_rounded),
                           ]),
                         )
-                      : BusinessForm(
-                          title: 'Register your business',
-                          sub: 'Tell us about your business. We review every merchant before payments go live.',
-                          button: 'Submit for review',
-                          onSave: (f) async {
-                            await Repo.register(f);
-                            if (context.mounted) toast(context, 'Business submitted for review');
-                            widget.onDone();
-                          },
-                        ),
+                      : KycWizard(onDone: widget.onDone),
             ),
           ),
         ),
@@ -372,6 +365,25 @@ class _ShellState extends State<Shell> {
     final wide = MediaQuery.sizeOf(context).width >= 980;
     final body = Column(children: [
       if (_m.status != 'approved') _statusBanner(),
+      if (_m.isOwner && _m.row['kyc_submitted_at'] == null && _page != 6)
+        Material(
+          color: tint,
+          child: InkWell(
+            onTap: () => setState(() => _page = 6),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Row(children: [
+                Icon(Icons.verified_user_rounded, color: brand),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text('Complete your business verification (business details, documents, owners and directors).',
+                      style: TextStyle(color: ink, fontWeight: FontWeight.w600)),
+                ),
+                Text('Continue →', style: TextStyle(color: brand, fontWeight: FontWeight.w800)),
+              ]),
+            ),
+          ),
+        ),
       Expanded(
         child: SingleChildScrollView(
           padding: EdgeInsets.all(wide ? 32 : 16),
@@ -776,7 +788,14 @@ class _PaymentsPageState extends State<PaymentsPage> {
     }).toList();
 
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const PageTitle('Payments', sub: 'Every payment made to your business'),
+      PageTitle('Payments',
+          sub: 'Every payment made to your business',
+          action: widget.m.status == 'approved'
+              ? PrimaryButton('Create payment link', () async {
+                  await showDialog(context: context, builder: (_) => PaymentLinkDialog(m: widget.m));
+                  _load();
+                }, icon: Icons.add_link_rounded)
+              : null),
       Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
         SizedBox(
           width: 320,
@@ -1312,32 +1331,121 @@ class SettingsPage extends StatelessWidget {
   final VoidCallback onSaved;
 
   @override
-  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const PageTitle('Settings', sub: 'Your business details'),
-        BusinessForm(
-          title: 'Business details',
-          sub: 'Changing your business name sends it back for review and removes the verified badge.',
-          button: 'Save changes',
-          initial: m.row,
-          onSave: (f) async {
-            await Repo.update(m.id, f);
-            onSaved();
-            if (context.mounted) toast(context, 'Saved');
-          },
+  Widget build(BuildContext context) {
+    final submitted = DateTime.tryParse('${m.row['kyc_submitted_at'] ?? ''}')?.toLocal();
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      PageTitle('Settings',
+          sub: submitted == null
+              ? 'Complete your business verification below'
+              : 'Verification submitted ${DateFormat('d MMM yyyy').format(submitted)}. Update anything and submit again.'),
+      KycWizard(
+        merchant: m,
+        onDone: () {
+          onSaved();
+          toast(context, 'Saved and submitted for review');
+        },
+      ),
+      const SizedBox(height: 14),
+      Text('Changing your business name sends it back for review and removes the verified badge. '
+          'Status: ${m.status}.', style: const TextStyle(color: soft, fontSize: 12.5)),
+    ]);
+  }
+}
+
+// ===================================================================
+// PAYMENT LINK (no API key needed)
+// ===================================================================
+class PaymentLinkDialog extends StatefulWidget {
+  const PaymentLinkDialog({super.key, required this.m});
+  final Merchant m;
+
+  @override
+  State<PaymentLinkDialog> createState() => _PaymentLinkDialogState();
+}
+
+class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
+  final _amount = TextEditingController();
+  final _desc = TextEditingController();
+  bool _busy = false;
+  String? _error;
+  String? _link;
+  String? _ref;
+
+  Future<void> _create() async {
+    final a = num.tryParse(_amount.text.replaceAll(',', '').trim());
+    if (a == null || a <= 0) {
+      setState(() => _error = 'Enter an amount');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final r = await Repo.createLink(widget.m.id, a, _desc.text);
+      if (!mounted) return;
+      if (r['success'] == true) {
+        setState(() {
+          _link = '${r['checkout_url']}';
+          _ref = '${r['reference']}';
+        });
+      } else {
+        setState(() => _error = '${r['message'] ?? 'Could not create the link'}');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = errText(e));
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: Text(_link == null ? 'Create payment link' : 'Payment link ready'),
+        content: SizedBox(
+          width: 460,
+          child: _link == null
+              ? Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Text('Send this link to a customer. They pay with SchatzWallet and the money lands in your Merchant Wallet.',
+                      style: TextStyle(color: soft)),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: _amount,
+                    autofocus: true,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
+                    decoration: field('Amount (₦)', icon: Icons.payments_rounded),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(controller: _desc, decoration: field('What is it for? (optional)', icon: Icons.notes_rounded)),
+                  if (_error != null) ...[
+                    const SizedBox(height: 10),
+                    Text(_error!, style: const TextStyle(color: red)),
+                  ],
+                ])
+              : Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Reference: $_ref', style: const TextStyle(color: soft)),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(color: tint, borderRadius: BorderRadius.circular(10)),
+                    child: SelectableText(_link!, style: const TextStyle(color: deep)),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text('The link works for 30 minutes and can be paid once.', style: TextStyle(color: soft, fontSize: 12.5)),
+                ]),
         ),
-        const SizedBox(height: 16),
-        CardBox(
-          child: Row(children: [
-            const Icon(Icons.info_outline_rounded, color: brand),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Merchant since ${DateFormat('d MMM yyyy').format(DateTime.tryParse('${m.row['created_at']}')?.toLocal() ?? DateTime.now())}'
-                ' · Status: ${m.status}',
-                style: const TextStyle(color: soft),
-              ),
-            ),
-          ]),
-        ),
-      ]);
+        actions: _link == null
+            ? [
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                PrimaryButton('Create link', _create, busy: _busy),
+              ]
+            : [
+                TextButton.icon(
+                  onPressed: () => copy(context, _link!, 'Link copied'),
+                  icon: const Icon(Icons.copy_rounded),
+                  label: const Text('Copy'),
+                ),
+                PrimaryButton('Open', () => web.window.open(_link!, '_blank'), icon: Icons.open_in_new_rounded),
+              ],
+      );
 }

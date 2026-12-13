@@ -35,12 +35,19 @@ jobs:
         run: |
           flutter pub get
           flutter build web --release --no-web-resources-cdn --base-href /${{ github.event.repository.name }}/dashboard/
+      - name: Build admin
+        if: hashFiles('admin/pubspec.yaml') != ''
+        working-directory: admin
+        run: |
+          flutter pub get
+          flutter build web --release --no-web-resources-cdn --base-href /${{ github.event.repository.name }}/admin/
       - name: Assemble site
         run: |
           mkdir -p site
           cp -r checkout/build/web site/checkout
           cp site/checkout/index.html site/checkout/404.html
           if [ -d dashboard/build/web ]; then cp -r dashboard/build/web site/dashboard; cp site/dashboard/index.html site/dashboard/404.html; fi
+          if [ -d admin/build/web ]; then cp -r admin/build/web site/admin; cp site/admin/index.html site/admin/404.html; fi
           cat > site/index.html <<'HTML'
           <!doctype html><meta charset="utf-8"><title>SchatzPay</title>
           <meta http-equiv="refresh" content="0; url=checkout/?p=demo">

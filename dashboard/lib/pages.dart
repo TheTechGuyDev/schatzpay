@@ -85,6 +85,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                           button: 'Submit for review',
                           onSave: (f) async {
                             await Repo.register(f);
+                            if (context.mounted) toast(context, 'Business submitted for review');
                             widget.onDone();
                           },
                         ),

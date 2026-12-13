@@ -73,15 +73,19 @@ class _GateState extends State<Gate> {
       return;
     }
     setState(() => _loading = true);
+    _error = null;
     try {
       _merchants = await Repo.myMerchants();
       _current = _merchants.isEmpty ? null : _merchants.first;
-    } catch (_) {
+    } catch (e) {
       _merchants = [];
       _current = null;
+      _error = errText(e);
     }
     if (mounted) setState(() => _loading = false);
   }
+
+  String? _error;
 
   Future<void> _signOut() async {
     await DashAuth.signOut();
@@ -99,6 +103,26 @@ class _GateState extends State<Gate> {
       return const Scaffold(body: Center(child: CircularProgressIndicator(color: brand)));
     }
     if (!DashAuth.signedIn) return SignInPage(onSignedIn: _load);
+    if (_error != null) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.cloud_off_rounded, color: brand, size: 48),
+              const SizedBox(height: 12),
+              const Text('Could not load your business',
+                  style: TextStyle(color: ink, fontSize: 20, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 6),
+              Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: soft)),
+              const SizedBox(height: 16),
+              PrimaryButton('Try again', _load, icon: Icons.refresh_rounded),
+              TextButton(onPressed: _signOut, child: const Text('Sign out')),
+            ]),
+          ),
+        ),
+      );
+    }
     if (_current == null) return OnboardingPage(onDone: _load, onSignOut: _signOut);
     return Shell(
       key: ValueKey(_current!.id),

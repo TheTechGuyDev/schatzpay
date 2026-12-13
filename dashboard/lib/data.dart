@@ -45,14 +45,12 @@ class Merchant {
 class Repo {
   /// Every merchant I belong to (owner first).
   static Future<List<Merchant>> myMerchants() async {
-    final rows = await sb
-        .from('merchant_members')
-        .select('role, merchants(*)')
-        .eq('user_id', myId);
+    final mem = await sb.from('merchant_members').select('merchant_id, role').eq('user_id', myId);
+    final roles = {for (final r in mem as List) '${r['merchant_id']}': '${r['role']}'};
+    if (roles.isEmpty) return [];
+    final rows = await sb.from('merchants').select().inFilter('id', roles.keys.toList());
     final list = <Merchant>[
-      for (final r in rows as List)
-        if (r['merchants'] != null)
-          Merchant(Map<String, dynamic>.from(r['merchants'] as Map), '${r['role']}'),
+      for (final r in rows as List) Merchant(Map<String, dynamic>.from(r), roles['${r['id']}'] ?? 'support'),
     ];
     list.sort((a, b) => (a.isOwner ? 0 : 1).compareTo(b.isOwner ? 0 : 1));
     return list;

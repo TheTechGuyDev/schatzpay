@@ -1,0 +1,62 @@
+name: Deploy SchatzPay (GitHub Pages test site)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Build checkout
+        working-directory: checkout
+        run: |
+          flutter pub get
+          flutter build web --release --no-web-resources-cdn --base-href /${{ github.event.repository.name }}/checkout/
+      - name: Build dashboard
+        if: hashFiles('dashboard/pubspec.yaml') != ''
+        working-directory: dashboard
+        run: |
+          flutter pub get
+          flutter build web --release --no-web-resources-cdn --base-href /${{ github.event.repository.name }}/dashboard/
+      - name: Assemble site
+        run: |
+          mkdir -p site
+          cp -r checkout/build/web site/checkout
+          cp site/checkout/index.html site/checkout/404.html
+          if [ -d dashboard/build/web ]; then cp -r dashboard/build/web site/dashboard; cp site/dashboard/index.html site/dashboard/404.html; fi
+          cat > site/index.html <<'HTML'
+          <!doctype html><meta charset="utf-8"><title>SchatzPay</title>
+          <meta http-equiv="refresh" content="0; url=checkout/?p=demo">
+          <a href="checkout/?p=demo">SchatzPay checkout</a>
+          HTML
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

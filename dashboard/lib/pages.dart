@@ -10,6 +10,7 @@ import 'config.dart';
 import 'data.dart';
 import 'kyc.dart';
 import 'support.dart';
+import 'alerts.dart';
 import 'ui.dart';
 
 // ===================================================================
@@ -249,9 +250,16 @@ class _ShellState extends State<Shell> {
     return i < 0 ? 0 : i;
   }
 
+  SupportAlerts? _alerts;
+
+  void _alertsChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    if (_m.canSupport) _alerts = SupportAlerts(_m)..addListener(_alertsChanged);
     _ch = sb
         .channel('dash-${_m.id}')
         .onPostgresChanges(
@@ -290,6 +298,8 @@ class _ShellState extends State<Shell> {
   void dispose() {
     _ch?.unsubscribe();
     _deb?.cancel();
+    _alerts?.removeListener(_alertsChanged);
+    _alerts?.dispose();
     super.dispose();
   }
 
@@ -303,7 +313,7 @@ class _ShellState extends State<Shell> {
           4 => DevelopersPage(m: _m),
           5 => TeamPage(m: _m),
           6 => SettingsPage(m: _m, onSaved: _changed),
-          _ => CustomerSupportPage(m: _m, onSettingsSaved: _changed),
+          _ => CustomerSupportPage(m: _m, alerts: _alerts, onSettingsSaved: _changed),
         },
       );
 
@@ -359,6 +369,14 @@ class _ShellState extends State<Shell> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     leading: Icon(_items[i].$1),
                     title: Text(_items[i].$2, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
+                    trailing: i == 7 && (_alerts?.count ?? 0) > 0
+                        ? Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(12)),
+                            child: Text('${_alerts!.count}',
+                                style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800)),
+                          )
+                        : null,
                     onTap: () {
                       setState(() => _page = i);
                       if (drawer) Navigator.pop(context);
@@ -404,9 +422,11 @@ class _ShellState extends State<Shell> {
         ),
       Expanded(
         child: SingleChildScrollView(
-          padding: EdgeInsets.all(wide ? 32 : 16),
-          child: Center(
-            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1100), child: _pageBody()),
+          padding: EdgeInsets.fromLTRB(wide ? 24 : 16, wide ? 24 : 16, wide ? 32 : 16, wide ? 24 : 16),
+          // Pages start right next to the menu.
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1280), child: _pageBody()),
           ),
         ),
       ),

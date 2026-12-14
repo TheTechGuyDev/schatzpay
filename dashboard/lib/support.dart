@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:web/web.dart' as web;
 
+import 'alerts.dart';
 import 'data.dart';
 import 'ui.dart';
 
@@ -31,7 +33,7 @@ class SupportRepo {
         .from('support_messages')
         .select('id, sender, agent_id, agent_name, body, created_at')
         .eq('case_id', caseId)
-        .order('created_at');
+        .order('created_at', ascending: true);
     return [for (final e in r as List) Map<String, dynamic>.from(e)];
   }
 
@@ -76,8 +78,9 @@ const _tabs = [
 ];
 
 class CustomerSupportPage extends StatefulWidget {
-  const CustomerSupportPage({super.key, required this.m, required this.onSettingsSaved});
+  const CustomerSupportPage({super.key, required this.m, required this.onSettingsSaved, this.alerts});
   final Merchant m;
+  final SupportAlerts? alerts;
   final VoidCallback onSettingsSaved;
 
   @override
@@ -186,12 +189,50 @@ class _CustomerSupportPageState extends State<CustomerSupportPage> {
           child: Text('Customer Support', style: TextStyle(color: ink, fontSize: 20, fontWeight: FontWeight.w800)),
         ),
         if (widget.m.isBoss)
-          IconButton(
-            tooltip: 'Support settings',
+          TextButton.icon(
             onPressed: _settings,
-            icon: const Icon(Icons.tune_rounded, color: brand),
+            icon: const Icon(Icons.smart_toy_outlined, color: brand, size: 20),
+            label: const Text('Train AI & link', style: TextStyle(color: brand, fontWeight: FontWeight.w700)),
           ),
       ]),
+      if (widget.alerts?.canAsk ?? false) ...[
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: tint, borderRadius: BorderRadius.circular(14)),
+          child: Row(children: [
+            const Icon(Icons.notifications_active_outlined, color: brand),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Text('Get a sound and a pop-up when a customer needs you.',
+                  style: TextStyle(color: ink, fontWeight: FontWeight.w600)),
+            ),
+            TextButton(
+              onPressed: () async {
+                await widget.alerts!.askPermission();
+                if (mounted) setState(() {});
+              },
+              child: const Text('Turn on alerts'),
+            ),
+          ]),
+        ),
+      ],
+      if (widget.m.isBoss && '${widget.m.row['support_notes'] ?? ''}'.trim().isEmpty) ...[
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: const Color(0xFFFFF4DB), borderRadius: BorderRadius.circular(14)),
+          child: Row(children: [
+            const Icon(Icons.smart_toy_outlined, color: Color(0xFF7A5200)),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Text('Your AI assistant has not been trained yet, so it can only give general answers.',
+                  style: TextStyle(color: Color(0xFF7A5200), fontWeight: FontWeight.w600)),
+            ),
+            TextButton(onPressed: _settings, child: const Text('Train AI')),
+          ]),
+        ),
+      ],
       const SizedBox(height: 12),
       TextField(
         onChanged: (v) => setState(() => _q = v),
@@ -633,6 +674,35 @@ class _SupportSettingsDialogState extends State<SupportSettingsDialog> {
   bool _busy = false;
 
   String get _link => '$supportLinkBase${_user.text.trim().toLowerCase()}';
+
+  static const _template = '''ABOUT US
+- What we do:
+- Where we are (address / online only):
+- Opening hours: Mon to Fri 9am to 6pm, Sat 10am to 4pm (Lagos time)
+
+PRODUCTS AND PRICES
+- Product / service 1: price, what is included
+- Product / service 2: price, what is included
+
+ORDERS AND DELIVERY
+- How to order:
+- Delivery areas and times:
+- Delivery fee:
+
+PAYMENTS
+- We accept SchatzPay (SchatzWallet). Payments show instantly.
+- If a payment failed or was charged twice: pass to a person.
+
+REFUNDS AND RETURNS
+- Refund policy:
+- How long refunds take:
+
+COMMON QUESTIONS
+- Q: … A: …
+- Q: … A: …
+
+ALWAYS PASS TO A PERSON
+- Refund requests, failed or double payments, complaints, account problems, anything not written here.''';
   String get _button =>
       '<a href="$_link" target="_blank" rel="noopener" style="display:inline-block;padding:12px 20px;'
       'background:#5B21D6;color:#fff;border-radius:24px;font-family:sans-serif;font-weight:600;'
@@ -658,7 +728,7 @@ class _SupportSettingsDialogState extends State<SupportSettingsDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Support settings'),
+        title: const Text('Support: link and AI training'),
         content: SizedBox(
           width: 560,
           child: SingleChildScrollView(
@@ -692,15 +762,54 @@ class _SupportSettingsDialogState extends State<SupportSettingsDialog> {
                   label: const Text('Copy "Contact Support via SchatzApp" button for your website'),
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 22),
+              const Text('Train your AI assistant',
+                  style: TextStyle(color: ink, fontSize: 17, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(color: tint, borderRadius: BorderRadius.circular(12)),
+                child: const Text(
+                  'How it works:\n'
+                  '1. Your AI answers customers first, using only what you write below.\n'
+                  '2. When it does not know, or the customer asks for a person, it moves the chat to '
+                  'Active Customers for your team.\n'
+                  '3. The more facts you add (hours, prices, delivery, refunds, common questions), the more '
+                  'chats it can finish on its own.\n\n'
+                  'Tips: write plain facts, one per line. Add your real answers to the questions customers ask '
+                  'most. Say clearly what the AI must always pass to a person. Never add passwords or private data.',
+                  style: TextStyle(color: ink, height: 1.45),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(() {
+                    final t = _notes.text.trim();
+                    _notes.text = t.isEmpty ? _template : '$t\n\n$_template';
+                  }),
+                  icon: const Icon(Icons.auto_fix_high_rounded),
+                  label: const Text('Insert a template to fill in'),
+                ),
+              ),
               TextField(
                 controller: _notes,
-                minLines: 6,
-                maxLines: 12,
+                minLines: 10,
+                maxLines: 18,
                 maxLength: 6000,
                 decoration: field('What the AI assistant should know',
                     hint: 'Opening hours, delivery times, refund policy, prices, FAQs…',
                     helper: 'The AI only answers from this. Anything else goes to your team.'),
+              ),
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => web.window.open(_link, '_blank'),
+                  icon: const Icon(Icons.open_in_new_rounded),
+                  label: const Text('Test it: open your support chat as a customer'),
+                ),
               ),
             ]),
           ),

@@ -32,6 +32,7 @@ class _AdminShellState extends State<AdminShell> {
     (Icons.receipt_long_rounded, 'Payments'),
     (Icons.tune_rounded, 'Fees and limits'),
     (Icons.admin_panel_settings_rounded, 'Admins'),
+    (Icons.headset_mic_rounded, 'Support chats'),
   ];
 
   @override
@@ -100,10 +101,11 @@ class _AdminShellState extends State<AdminShell> {
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 980;
     final body = SingleChildScrollView(
-      padding: EdgeInsets.all(wide ? 32 : 16),
-      child: Center(
+      padding: EdgeInsets.fromLTRB(wide ? 24 : 16, wide ? 24 : 16, wide ? 32 : 16, wide ? 24 : 16),
+      child: Align(
+        alignment: Alignment.topLeft,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1200),
+          constraints: const BoxConstraints(maxWidth: 1280),
           child: ValueListenableBuilder<int>(
             valueListenable: _tick,
             builder: (_, t, _) => switch (_page) {
@@ -111,7 +113,8 @@ class _AdminShellState extends State<AdminShell> {
               1 => MerchantsPage(key: ValueKey('m$t')),
               2 => AllPaymentsPage(key: ValueKey('p$t')),
               3 => const FeesPage(),
-              _ => const AdminsPage(),
+              4 => const AdminsPage(),
+              _ => const AdminSupportPage(),
             },
           ),
         ),
@@ -359,7 +362,7 @@ class _MerchantReviewState extends State<MerchantReview> {
   Future<void> _load() async {
     try {
       final m = await sb.from('merchants').select().eq('id', widget.id).single();
-      final d = await sb.from('merchant_directors').select().eq('merchant_id', widget.id).order('created_at');
+      final d = await sb.from('merchant_directors').select().eq('merchant_id', widget.id).order('created_at', ascending: true);
       final list = await sb.rpc('sp_admin_merchants');
       if (!mounted) return;
       setState(() {
@@ -906,4 +909,296 @@ class _AddAdminDialogState extends State<_AddAdminDialog> {
           PrimaryButton('Add', _save, busy: _busy),
         ],
       );
+}
+
+// ---------------------------------------------------------------------
+// SUPPORT CHATS (read only): every business's customer support cases.
+// ---------------------------------------------------------------------
+class AdminSupportPage extends StatefulWidget {
+  const AdminSupportPage({super.key});
+
+  @override
+  State<AdminSupportPage> createState() => _AdminSupportPageState();
+}
+
+class _AdminSupportPageState extends State<AdminSupportPage> {
+  List<Map<String, dynamic>>? _rows;
+  List<Map<String, dynamic>> _merchants = [];
+  String _status = 'all';
+  String? _merchant;
+  String _q = '';
+  Map<String, dynamic>? _open;
+  List<Map<String, dynamic>>? _msgs;
+  RealtimeChannel? _ch;
+  Timer? _deb;
+
+  static const _statuses = [
+    ('all', 'All'),
+    ('ai', 'AI'),
+    ('waiting', 'Waiting'),
+    ('answering', 'Answering'),
+    ('pending', 'Pending'),
+    ('resolved', 'Resolved'),
+    ('closed', 'Closed'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    sb.rpc('sp_admin_merchants').then((r) {
+      if (mounted) setState(() => _merchants = [for (final e in r as List) Map<String, dynamic>.from(e)]);
+    }).catchError((_) {});
+    _load();
+    void changed(_) {
+      _deb?.cancel();
+      _deb = Timer(const Duration(milliseconds: 600), () {
+        _load();
+        if (_open != null) _openCase(_open!, keep: true);
+      });
+    }
+
+    _ch = sb
+        .channel('admin-support')
+        .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'support_cases', callback: changed)
+        .onPostgresChanges(event: PostgresChangeEvent.insert, schema: 'public', table: 'support_messages', callback: changed)
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    _ch?.unsubscribe();
+    _deb?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await sb.rpc('sp_admin_support_cases',
+          params: {'p_status': _status, 'p_merchant': _merchant, 'p_limit': 300});
+      if (mounted) setState(() => _rows = [for (final e in r as List) Map<String, dynamic>.from(e)]);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _rows = []);
+        toast(context, errText(e), error: true);
+      }
+    }
+  }
+
+  Future<void> _openCase(Map<String, dynamic> r, {bool keep = false}) async {
+    if (!keep) setState(() {
+      _open = r;
+      _msgs = null;
+    });
+    try {
+      final m = await sb
+          .from('support_messages')
+          .select('sender, agent_name, body, created_at')
+          .eq('case_id', '${r['id']}')
+          .order('created_at', ascending: true);
+      if (mounted && _open?['id'] == r['id']) {
+        setState(() => _msgs = [for (final e in m as List) Map<String, dynamic>.from(e)]);
+      }
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+    if (!keep && MediaQuery.sizeOf(context).width < 980 && mounted) {
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(backgroundColor: Colors.white, title: Text('${r['case_no']}')),
+          body: StatefulBuilder(builder: (c, set) => _thread()),
+        ),
+      ));
+    }
+  }
+
+  Widget _bubble(Map<String, dynamic> m) {
+    final s = '${m['sender']}';
+    if (s == 'system') {
+      return Center(
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(color: tint, borderRadius: BorderRadius.circular(10)),
+          child: Text('${m['body']}', textAlign: TextAlign.center, style: const TextStyle(color: soft, fontSize: 12.5)),
+        ),
+      );
+    }
+    final customer = s == 'customer';
+    final who = customer
+        ? '${_open?['customer_name'] ?? 'Customer'}'
+        : s == 'ai'
+            ? 'AI Assistant'
+            : 'Agent: ${m['agent_name'] ?? ''}';
+    return Align(
+      alignment: customer ? Alignment.centerLeft : Alignment.centerRight,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 520),
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+        decoration: BoxDecoration(
+          color: customer ? Colors.white : const Color(0xFFEDE4FC),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: line),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(who, style: TextStyle(color: customer ? ink : brand, fontWeight: FontWeight.w800, fontSize: 12.5)),
+          const SizedBox(height: 2),
+          SelectableText('${m['body']}', style: const TextStyle(color: ink, height: 1.35)),
+          Align(
+            alignment: Alignment.bottomRight,
+            child: Text(when(m['created_at']), style: const TextStyle(color: soft, fontSize: 11)),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _thread() {
+    final o = _open;
+    if (o == null) {
+      return const Center(child: Empty(Icons.forum_outlined, 'Pick a chat', 'Conversations are read only.'));
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('${o['merchant_name']}  ←  ${o['customer_name']}',
+              style: const TextStyle(color: ink, fontSize: 17, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            StatusChip('${o['status']}'),
+            Text('${o['case_no']} · ${o['customer_account'] ?? ''}'
+                '${o['agent_label'] != null ? ' · Agent: ${o['agent_label']}' : ''}',
+                style: const TextStyle(color: soft, fontSize: 13)),
+          ]),
+        ]),
+      ),
+      const Divider(height: 1, color: line),
+      Expanded(
+        child: Container(
+          color: pageBg,
+          child: _msgs == null
+              ? const Center(child: CircularProgressIndicator(color: brand))
+              : ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [for (final m in _msgs!) _bubble(m)],
+                ),
+        ),
+      ),
+      Container(
+        padding: const EdgeInsets.all(10),
+        color: tint,
+        child: const Text('Read only. Admins can monitor but not reply.',
+            textAlign: TextAlign.center, style: TextStyle(color: soft, fontSize: 12.5)),
+      ),
+    ]);
+  }
+
+  Widget _list() {
+    final q = _q.toLowerCase();
+    final rows = (_rows ?? [])
+        .where((r) => q.isEmpty ||
+            '${r['merchant_name']} ${r['customer_name']} ${r['case_no']} ${r['last_body']} ${r['customer_account']}'
+                .toLowerCase()
+                .contains(q))
+        .toList();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        SizedBox(
+          width: 260,
+          child: DropdownButtonFormField<String?>(
+            initialValue: _merchant,
+            isExpanded: true,
+            decoration: field('Business'),
+            items: [
+              const DropdownMenuItem<String?>(value: null, child: Text('All businesses')),
+              for (final m in _merchants)
+                DropdownMenuItem<String?>(value: '${m['id']}', child: Text('${m['business_name']}', overflow: TextOverflow.ellipsis)),
+            ],
+            onChanged: (v) {
+              setState(() => _merchant = v);
+              _load();
+            },
+          ),
+        ),
+        SizedBox(
+          width: 260,
+          child: TextField(
+            onChanged: (v) => setState(() => _q = v),
+            decoration: field('Search', hint: 'Customer, case ID, message…', icon: Icons.search_rounded),
+          ),
+        ),
+      ]),
+      const SizedBox(height: 10),
+      Wrap(spacing: 6, runSpacing: 6, children: [
+        for (final (k, l) in _statuses)
+          ChoiceChip(
+            label: Text(l),
+            selected: _status == k,
+            selectedColor: tint,
+            onSelected: (_) {
+              setState(() => _status = k);
+              _load();
+            },
+          ),
+      ]),
+      const SizedBox(height: 12),
+      if (_rows == null)
+        const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(color: brand)))
+      else if (rows.isEmpty)
+        const Empty(Icons.forum_outlined, 'No support chats', 'Nothing matches.')
+      else
+        for (final r in rows)
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => _openCase(r),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              margin: const EdgeInsets.only(bottom: 4),
+              decoration: BoxDecoration(
+                color: _open?['id'] == r['id'] ? tint : Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(children: [
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${r['merchant_name']}  ←  ${r['customer_name']}',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: ink, fontWeight: FontWeight.w700)),
+                    Text('${r['case_no']} · ${r['messages']} messages · ${r['last_body'] ?? ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: soft, fontSize: 12.5)),
+                  ]),
+                ),
+                const SizedBox(width: 8),
+                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  StatusChip('${r['status']}'),
+                  const SizedBox(height: 3),
+                  Text(when(r['last_at']), style: const TextStyle(color: soft, fontSize: 11.5)),
+                ]),
+              ]),
+            ),
+          ),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= 980;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const PageTitle('Support chats', sub: 'Monitor every business\'s customer support (read only)'),
+      if (!wide)
+        CardBox(child: _list())
+      else
+        SizedBox(
+          height: MediaQuery.sizeOf(context).height - 170,
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            SizedBox(width: 460, child: CardBox(child: SingleChildScrollView(child: _list()))),
+            const SizedBox(width: 16),
+            Expanded(child: CardBox(padding: EdgeInsets.zero, child: _thread())),
+          ]),
+        ),
+    ]);
+  }
 }

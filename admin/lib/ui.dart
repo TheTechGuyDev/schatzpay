@@ -79,6 +79,11 @@ class StatusChip extends StatelessWidget {
       'rejected' => (const Color(0xFFFDECEC), red, 'Rejected'),
       'Main admin' => (tint, brand, 'Main admin'),
       'Admin' => (const Color(0xFFF1F1F4), ink, 'Admin'),
+      'ai' => (tint, brand, 'AI'),
+      'waiting' => (const Color(0xFFFFF4DB), const Color(0xFF9A6700), 'Waiting'),
+      'answering' => (const Color(0xFFE7F7EE), green, 'Answering'),
+      'resolved' => (const Color(0xFFE7F7EE), green, 'Resolved'),
+      'closed' => (const Color(0xFFF1F1F4), soft, 'Closed'),
       _ => (const Color(0xFFFDECEC), red, status.isEmpty ? '-' : status[0].toUpperCase() + status.substring(1)),
     };
     return Container(

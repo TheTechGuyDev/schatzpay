@@ -136,7 +136,7 @@ class _KycWizardState extends State<KycWizard> {
           .from('merchant_directors')
           .select()
           .eq('merchant_id', _merchantId!)
-          .order('created_at');
+          .order('created_at', ascending: true);
       if (mounted) setState(() => _directors = [for (final e in r as List) Map<String, dynamic>.from(e)]);
     } catch (_) {}
   }

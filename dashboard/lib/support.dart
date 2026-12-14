@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:web/web.dart' as web;
@@ -31,7 +32,7 @@ class SupportRepo {
   static Future<List<Map<String, dynamic>>> messages(String caseId) async {
     final r = await sb
         .from('support_messages')
-        .select('id, sender, agent_id, agent_name, body, created_at')
+        .select('id, sender, agent_id, agent_name, body, created_at, file_path, file_name, file_mime')
         .eq('case_id', caseId)
         .order('created_at', ascending: true);
     return [for (final e in r as List) Map<String, dynamic>.from(e)];
@@ -440,6 +441,56 @@ class _CaseViewState extends State<CaseView> {
     if (mounted) setState(() => _busy = false);
   }
 
+  /// Agent sends a photo or document (only while answering).
+  Future<void> _attach() async {
+    if (_busy) return;
+    final files = await FilePicker.pickFiles();
+    if (files.isEmpty) return;
+    final f = files.first;
+    final bytes = await f.readAsBytes();
+    if (bytes.length > 10 * 1024 * 1024) {
+      if (mounted) toast(context, 'File is too large (max 10 MB)', error: true);
+      return;
+    }
+    final ext = (f.extension ?? '').toLowerCase();
+    final mime = switch (ext) {
+      'jpg' || 'jpeg' => 'image/jpeg',
+      'png' => 'image/png',
+      'webp' => 'image/webp',
+      'gif' => 'image/gif',
+      'pdf' => 'application/pdf',
+      'doc' => 'application/msword',
+      'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'xls' => 'application/vnd.ms-excel',
+      'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'txt' => 'text/plain',
+      'zip' => 'application/zip',
+      _ => 'application/octet-stream',
+    };
+    final safe = f.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final path = '$_id/${DateTime.now().millisecondsSinceEpoch}_$safe';
+    await _do(() async {
+      await sb.storage.from('support-files').uploadBinary(path, bytes,
+          fileOptions: FileOptions(contentType: mime));
+      await sb.rpc('sp_support_send_file', params: {
+        'p_case': _id,
+        'p_path': path,
+        'p_name': f.name,
+        'p_mime': mime,
+        'p_size': bytes.length,
+      });
+    }, '');
+  }
+
+  Future<void> _openFile(Map<String, dynamic> m) async {
+    try {
+      final url = await sb.storage.from('support-files').createSignedUrl('${m['file_path']}', 600);
+      web.window.open(url, '_blank');
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+  }
+
   Future<void> _send() async {
     final t = _text.text.trim();
     if (t.isEmpty || _busy) return;
@@ -484,7 +535,24 @@ class _CaseViewState extends State<CaseView> {
             Text(who, style: TextStyle(color: customer ? ink : brand, fontWeight: FontWeight.w800, fontSize: 13)),
           ]),
           const SizedBox(height: 3),
-          SelectableText('${m['body']}', style: const TextStyle(color: ink, fontSize: 14.5, height: 1.35)),
+          if ('${m['file_path'] ?? ''}'.isNotEmpty)
+            InkWell(
+              onTap: () => _openFile(m),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(
+                    '${m['file_mime']}'.startsWith('image/')
+                        ? Icons.image_outlined
+                        : Icons.insert_drive_file_outlined,
+                    color: brand),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text('${m['file_name'] ?? 'File'}',
+                      style: const TextStyle(color: brand, decoration: TextDecoration.underline)),
+                ),
+              ]),
+            )
+          else
+            SelectableText('${m['body']}', style: const TextStyle(color: ink, fontSize: 14.5, height: 1.35)),
           const SizedBox(height: 3),
           Align(
             alignment: Alignment.bottomRight,
@@ -536,6 +604,12 @@ class _CaseViewState extends State<CaseView> {
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
         decoration: const BoxDecoration(border: Border(top: BorderSide(color: line))),
         child: Row(children: [
+          IconButton(
+            tooltip: 'Attach a file',
+            onPressed: _busy ? null : _attach,
+            icon: const Icon(Icons.attach_file_rounded, color: brand),
+          ),
+          const SizedBox(width: 4),
           Expanded(
             child: TextField(
               controller: _text,

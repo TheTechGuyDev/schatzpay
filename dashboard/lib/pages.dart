@@ -9,6 +9,7 @@ import 'package:web/web.dart' as web;
 import 'config.dart';
 import 'data.dart';
 import 'kyc.dart';
+import 'support.dart';
 import 'ui.dart';
 
 // ===================================================================
@@ -237,7 +238,11 @@ class _ShellState extends State<Shell> {
         (Icons.code_rounded, 'Developers', _m.isBoss),
         (Icons.groups_rounded, 'Team', _m.isBoss),
         (Icons.settings_rounded, 'Settings', _m.isBoss),
+        (Icons.headset_mic_rounded, 'Customer Support', _m.canSupport),
       ];
+
+  // Menu order (Customer Support sits under Blocked customers).
+  static const _order = [0, 1, 2, 3, 7, 4, 5, 6];
 
   int get _firstPage {
     final i = _items.indexWhere((x) => x.$3);
@@ -297,7 +302,8 @@ class _ShellState extends State<Shell> {
           3 => BlockedPage(m: _m),
           4 => DevelopersPage(m: _m),
           5 => TeamPage(m: _m),
-          _ => SettingsPage(m: _m, onSaved: _changed),
+          6 => SettingsPage(m: _m, onSaved: _changed),
+          _ => CustomerSupportPage(m: _m, onSettingsSaved: _changed),
         },
       );
 
@@ -341,8 +347,8 @@ class _ShellState extends State<Shell> {
               child: Text('Role: ${_m.roleLabel}',
                   style: const TextStyle(color: soft, fontSize: 12.5)),
             ),
-            for (final (i, it) in _items.indexed)
-              if (it.$3)
+            for (final i in _order)
+              if (_items[i].$3)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
                   child: ListTile(
@@ -351,8 +357,8 @@ class _ShellState extends State<Shell> {
                     selectedTileColor: tint,
                     selectedColor: brand,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    leading: Icon(it.$1),
-                    title: Text(it.$2, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
+                    leading: Icon(_items[i].$1),
+                    title: Text(_items[i].$2, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
                     onTap: () {
                       setState(() => _page = i);
                       if (drawer) Navigator.pop(context);

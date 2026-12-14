@@ -222,20 +222,27 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> {
   late Merchant _m = widget.merchant;
-  int _page = 0;
+  late int _page = _firstPage;
   final ValueNotifier<int> _tick = ValueNotifier(0);
   RealtimeChannel? _ch;
   Timer? _deb;
 
+  // Each member only sees the pages for their roles.
+  // The owner and Directors see everything.
   List<(IconData, String, bool)> get _items => [
-        (Icons.space_dashboard_rounded, 'Overview', true),
-        (Icons.receipt_long_rounded, 'Payments', true),
-        (Icons.undo_rounded, 'Refunds', true),
-        (Icons.block_rounded, 'Blocked customers', true),
-        (Icons.code_rounded, 'Developers', _m.isOwner),
-        (Icons.groups_rounded, 'Team', _m.isOwner),
-        (Icons.settings_rounded, 'Settings', _m.isOwner),
+        (Icons.space_dashboard_rounded, 'Overview', _m.isBoss),
+        (Icons.receipt_long_rounded, 'Payments', _m.canSeePayments),
+        (Icons.undo_rounded, 'Refunds', _m.canRefund),
+        (Icons.block_rounded, 'Blocked customers', _m.canBlock),
+        (Icons.code_rounded, 'Developers', _m.isBoss),
+        (Icons.groups_rounded, 'Team', _m.isBoss),
+        (Icons.settings_rounded, 'Settings', _m.isBoss),
       ];
+
+  int get _firstPage {
+    final i = _items.indexWhere((x) => x.$3);
+    return i < 0 ? 0 : i;
+  }
 
   @override
   void initState() {
@@ -264,7 +271,12 @@ class _ShellState extends State<Shell> {
     _deb = Timer(const Duration(milliseconds: 500), () async {
       final fresh = await Repo.reload(_m);
       if (!mounted) return;
-      if (fresh != null) setState(() => _m = fresh);
+      if (fresh != null) {
+        setState(() {
+          _m = fresh;
+          if (!_items[_page].$3) _page = _firstPage;
+        });
+      }
       _tick.value++;
     });
   }
@@ -326,7 +338,7 @@ class _ShellState extends State<Shell> {
               ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 6, 20, 16),
-              child: Text('Role: ${_m.role[0].toUpperCase()}${_m.role.substring(1)}',
+              child: Text('Role: ${_m.roleLabel}',
                   style: const TextStyle(color: soft, fontSize: 12.5)),
             ),
             for (final (i, it) in _items.indexed)
@@ -365,7 +377,7 @@ class _ShellState extends State<Shell> {
     final wide = MediaQuery.sizeOf(context).width >= 980;
     final body = Column(children: [
       if (_m.status != 'approved') _statusBanner(),
-      if (_m.isOwner && _m.row['kyc_submitted_at'] == null && _page != 6)
+      if (_m.isBoss && _m.row['kyc_submitted_at'] == null && _page != 6)
         Material(
           color: tint,
           child: InkWell(
@@ -1211,9 +1223,10 @@ class _TeamPageState extends State<TeamPage> {
   List<Map<String, dynamic>>? _rows;
 
   static const roles = {
-    'refunds': ('Refunds', 'Can refund payments'),
-    'blocking': ('Blocking', 'Can block and unblock customers'),
-    'support': ('Customer support', 'Can view payments and customers. Needs the Merchant plan.'),
+    'director': ('Director', 'Full access to everything. Only the owner can move money out.'),
+    'refunds': ('Refunds', 'Payments and Refunds pages; can refund payments'),
+    'blocking': ('Blocking', 'Blocked customers page; can block and unblock customers'),
+    'support': ('Customer support', 'Customer Support page and payments. Needs the Merchant plan and a verified wallet.'),
   };
 
   @override
@@ -1231,56 +1244,91 @@ class _TeamPageState extends State<TeamPage> {
     }
   }
 
-  Future<void> _add() async {
-    final acc = TextEditingController();
-    String role = 'support';
+  /// Add a member, or change an existing member's roles.
+  Future<void> _edit({Map<String, dynamic>? member}) async {
+    final acc = TextEditingController(text: '${member?['account_number'] ?? ''}');
+    final chosen = <String>{
+      for (final r in (member?['roles'] as List?) ?? const []) '$r',
+    }..remove('owner');
+    if (chosen.isEmpty) chosen.add('support');
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, set) => AlertDialog(
-          title: const Text('Add team member'),
+          title: Text(member == null ? 'Add team member' : 'Change roles'),
           content: SizedBox(
-            width: 440,
+            width: 460,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text('They sign in to this dashboard with their own SchatzApp.', style: TextStyle(color: soft)),
-              const SizedBox(height: 14),
-              TextField(
-                controller: acc,
-                textCapitalization: TextCapitalization.characters,
-                decoration: field('Their SchatzWallet account', hint: 'SFZ…', icon: Icons.person_add_rounded),
+              if (member == null) ...[
+                const Text('They sign in to this dashboard with their own SchatzApp.', style: TextStyle(color: soft)),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: acc,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: field('Their SchatzWallet account', hint: 'SFZ…', icon: Icons.person_add_rounded),
+                ),
+              ] else
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('${member['name']}  ·  ${member['account_number'] ?? ''}',
+                      style: const TextStyle(color: ink, fontWeight: FontWeight.w700)),
+                ),
+              const SizedBox(height: 8),
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Choose one or more roles', style: TextStyle(color: soft, fontSize: 12.5)),
               ),
-              const SizedBox(height: 12),
               for (final e in roles.entries)
-                RadioListTile<String>(
-                  value: e.key,
-                  groupValue: role,
-                  onChanged: (v) => set(() => role = v!),
-                  title: Text(e.value.$1),
+                CheckboxListTile(
+                  value: chosen.contains(e.key),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  onChanged: (v) => set(() {
+                    if (v == true) {
+                      if (e.key == 'director') {
+                        chosen
+                          ..clear()
+                          ..add('director');
+                      } else {
+                        chosen
+                          ..remove('director')
+                          ..add(e.key);
+                      }
+                    } else {
+                      chosen.remove(e.key);
+                    }
+                  }),
+                  title: Text(e.value.$1, style: const TextStyle(fontWeight: FontWeight.w700)),
                   subtitle: Text(e.value.$2),
                 ),
             ]),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Add')),
+            FilledButton(
+              onPressed: chosen.isEmpty ? null : () => Navigator.pop(c, true),
+              child: Text(member == null ? 'Add' : 'Save'),
+            ),
           ],
         ),
       ),
     );
     if (ok != true) return;
     try {
-      await Repo.setMember(widget.m.id, acc.text, role);
-      if (mounted) toast(context, 'Team member added');
+      await Repo.setMember(widget.m.id, acc.text, chosen.toList());
+      if (mounted) toast(context, member == null ? 'Team member added' : 'Roles updated');
       _load();
     } catch (e) {
       if (mounted) toast(context, errText(e), error: true);
     }
   }
 
+  Future<void> _add() => _edit();
+
   @override
   Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         PageTitle('Team',
-            sub: 'Choose who can refund, who can block, and who handles customer support',
+            sub: 'Give each member one or more roles. A Director can do everything.',
             action: PrimaryButton('Add member', _add, icon: Icons.person_add_rounded)),
         CardBox(
           child: _rows == null
@@ -1296,10 +1344,23 @@ class _TeamPageState extends State<TeamPage> {
                       ),
                       title: Text('${r['name']}', style: const TextStyle(fontWeight: FontWeight.w700)),
                       subtitle: Text('${r['account_number'] ?? ''}'),
-                      trailing: r['role'] == 'owner'
+                      trailing: ((r['roles'] as List?) ?? [r['role']]).contains('owner')
                           ? const Chip(label: Text('Owner'))
                           : Row(mainAxisSize: MainAxisSize.min, children: [
-                              Chip(label: Text(roles['${r['role']}']?.$1 ?? '${r['role']}')),
+                              Flexible(
+                                child: Wrap(spacing: 4, runSpacing: 4, children: [
+                                  for (final x in ((r['roles'] as List?) ?? [r['role']]))
+                                    Chip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(roles['$x']?.$1 ?? '$x'),
+                                    ),
+                                ]),
+                              ),
+                              IconButton(
+                                tooltip: 'Change roles',
+                                icon: const Icon(Icons.edit_rounded, color: brand),
+                                onPressed: () => _edit(member: r),
+                              ),
                               IconButton(
                                 tooltip: 'Remove',
                                 icon: const Icon(Icons.person_remove_rounded, color: red),

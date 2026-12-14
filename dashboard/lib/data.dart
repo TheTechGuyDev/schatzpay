@@ -28,29 +28,56 @@ String errText(Object e) {
 }
 
 class Merchant {
-  Merchant(this.row, this.role);
+  Merchant(this.row, this.roles);
   final Map<String, dynamic> row;
-  final String role; // owner | refunds | blocking | support
+  final List<String> roles; // owner | director | refunds | blocking | support
 
   String get id => '${row['id']}';
   String get name => '${row['business_name'] ?? ''}';
   String get status => '${row['status'] ?? 'pending'}';
   bool get verified => row['verified'] == true;
   num get balance => (row['balance_sfz'] as num?) ?? 0;
-  bool get isOwner => role == 'owner';
-  bool get canRefund => role == 'owner' || role == 'refunds';
-  bool get canBlock => role == 'owner' || role == 'blocking';
+
+  /// The real owner (only they can move money out).
+  bool get isOwner => roles.contains('owner');
+
+  /// Owner or Director: full access.
+  bool get isBoss => isOwner || roles.contains('director');
+  bool get canRefund => isBoss || roles.contains('refunds');
+  bool get canBlock => isBoss || roles.contains('blocking');
+  bool get canSupport => isBoss || roles.contains('support');
+  bool get canSeePayments => isBoss || roles.contains('refunds') || roles.contains('support');
+
+  String get roleLabel {
+    if (isOwner) return 'Owner';
+    if (roles.contains('director')) return 'Director';
+    return roles.map((r) => roleNames[r] ?? r).join(', ');
+  }
+
+  static const roleNames = {
+    'owner': 'Owner',
+    'director': 'Director',
+    'refunds': 'Refunds',
+    'blocking': 'Blocking',
+    'support': 'Customer support',
+  };
+}
+
+List<String> _rolesOf(Map r) {
+  final list = r['roles'];
+  if (list is List && list.isNotEmpty) return [for (final x in list) '$x'];
+  return ['${r['role'] ?? 'support'}'];
 }
 
 class Repo {
   /// Every merchant I belong to (owner first).
   static Future<List<Merchant>> myMerchants() async {
-    final mem = await sb.from('merchant_members').select('merchant_id, role').eq('user_id', myId);
-    final roles = {for (final r in mem as List) '${r['merchant_id']}': '${r['role']}'};
+    final mem = await sb.from('merchant_members').select('merchant_id, role, roles').eq('user_id', myId);
+    final roles = {for (final r in mem as List) '${r['merchant_id']}': _rolesOf(r)};
     if (roles.isEmpty) return [];
     final rows = await sb.from('merchants').select().inFilter('id', roles.keys.toList());
     final list = <Merchant>[
-      for (final r in rows as List) Merchant(Map<String, dynamic>.from(r), roles['${r['id']}'] ?? 'support'),
+      for (final r in rows as List) Merchant(Map<String, dynamic>.from(r), roles['${r['id']}'] ?? const ['support']),
     ];
     list.sort((a, b) => (a.isOwner ? 0 : 1).compareTo(b.isOwner ? 0 : 1));
     return list;
@@ -58,7 +85,13 @@ class Repo {
 
   static Future<Merchant?> reload(Merchant m) async {
     final r = await sb.from('merchants').select().eq('id', m.id).maybeSingle();
-    return r == null ? null : Merchant(Map<String, dynamic>.from(r), m.role);
+    if (r == null) return null;
+    List<String> roles = m.roles;
+    try {
+      final x = await sb.rpc('sp_my_roles', params: {'p_merchant': m.id});
+      if (x is List && x.isNotEmpty) roles = [for (final e in x) '$e'];
+    } catch (_) {}
+    return Merchant(Map<String, dynamic>.from(r), roles);
   }
 
   static Future<bool> hasMerchantPlan() async {
@@ -159,11 +192,11 @@ class Repo {
     return [for (final e in r as List) Map<String, dynamic>.from(e)];
   }
 
-  static Future<void> setMember(String merchantId, String account, String role) =>
-      sb.rpc('sp_set_member', params: {
+  static Future<void> setMember(String merchantId, String account, List<String> roles) =>
+      sb.rpc('sp_set_member_roles', params: {
         'p_merchant': merchantId,
         'p_account': account.trim().toUpperCase(),
-        'p_role': role,
+        'p_roles': roles,
       });
 
   static Future<void> removeMember(String merchantId, String userId) =>

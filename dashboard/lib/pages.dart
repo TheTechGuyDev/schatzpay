@@ -1,3 +1,4 @@
+import 'dart:js_interop';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -240,10 +241,13 @@ class _ShellState extends State<Shell> {
         (Icons.groups_rounded, 'Team', _m.isBoss),
         (Icons.settings_rounded, 'Settings', _m.isBoss),
         (Icons.headset_mic_rounded, 'Customer Support', _m.canSupport),
+        (Icons.fact_check_outlined, 'Audit log', _m.isBoss),
+        (Icons.support_agent_rounded, 'Contact SchatzPay', _m.isBoss),
       ];
 
-  // Menu order (Customer Support sits under Blocked customers).
-  static const _order = [0, 1, 2, 3, 7, 4, 5, 6];
+  // Menu order (Customer Support under Blocked customers, Audit log under
+  // Team, Contact SchatzPay last).
+  static const _order = [0, 1, 2, 3, 7, 4, 5, 8, 6, 9];
 
   int get _firstPage {
     final i = _items.indexWhere((x) => x.$3);
@@ -251,6 +255,16 @@ class _ShellState extends State<Shell> {
   }
 
   SupportAlerts? _alerts;
+  Timer? _beat;
+
+  /// Tells the server this member is on the dashboard (for the audit log:
+  /// away for 20+ minutes is logged as "Out").
+  void _heartbeat() {
+    try {
+      if (web.document.visibilityState != 'visible') return;
+    } catch (_) {}
+    sb.rpc('sp_dashboard_heartbeat', params: {'p_merchant': _m.id}).catchError((_) => null);
+  }
 
   void _alertsChanged() {
     if (mounted) setState(() {});
@@ -260,6 +274,12 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     if (_m.canSupport) _alerts = SupportAlerts(_m)..addListener(_alertsChanged);
+    _heartbeat();
+    _beat = Timer.periodic(const Duration(seconds: 60), (_) => _heartbeat());
+    try {
+      web.document.addEventListener(
+          'visibilitychange', ((web.Event _) => _heartbeat()).toJS);
+    } catch (_) {}
     _ch = sb
         .channel('dash-${_m.id}')
         .onPostgresChanges(
@@ -300,6 +320,7 @@ class _ShellState extends State<Shell> {
     _deb?.cancel();
     _alerts?.removeListener(_alertsChanged);
     _alerts?.dispose();
+    _beat?.cancel();
     super.dispose();
   }
 
@@ -313,6 +334,8 @@ class _ShellState extends State<Shell> {
           4 => DevelopersPage(m: _m),
           5 => TeamPage(m: _m),
           6 => SettingsPage(m: _m, onSaved: _changed),
+          8 => AuditPage(m: _m),
+          9 => ContactSchatzPayPage(m: _m),
           _ => CustomerSupportPage(m: _m, alerts: _alerts, onSettingsSaved: _changed),
         },
       );
@@ -526,14 +549,19 @@ class _OverviewPageState extends State<OverviewPage> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Merchant Wallet', style: TextStyle(color: Colors.white70, fontSize: 14)),
           const SizedBox(height: 6),
-          Text(sfz(widget.m.balance),
+          // Managers cannot see the balance.
+          Text(widget.m.canSeeBalance ? sfz(widget.m.balance) : 'SFZ •••••',
               style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w900)),
-          if (_rate > 0)
+          if (_rate > 0 && widget.m.canSeeBalance)
             Text('≈ ${naira(widget.m.balance * _rate)}', style: const TextStyle(color: Colors.white70, fontSize: 15)),
+          if (!widget.m.canSeeBalance)
+            const Text('₦•••••', style: TextStyle(color: Colors.white70, fontSize: 15)),
           const SizedBox(height: 12),
-          const Text(
-            'To use this money, open SchatzApp > Wallet > Switch account > Move money to personal account.',
-            style: TextStyle(color: Colors.white, fontSize: 13),
+          Text(
+            widget.m.canSeeBalance
+                ? 'To use this money, open SchatzApp > Wallet > Switch account (owner and Directors).'
+                : 'Only the owner and Directors can see the balance.',
+            style: const TextStyle(color: Colors.white, fontSize: 13),
           ),
         ]),
       ),
@@ -621,7 +649,7 @@ class PaymentRow extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            Text(naira(r['amount_ngn'] as num?), style: const TextStyle(color: ink, fontWeight: FontWeight.w800)),
+            Text(priceOf(r), style: const TextStyle(color: ink, fontWeight: FontWeight.w800)),
             const SizedBox(height: 4),
             StatusChip('${r['status']}'),
           ]),
@@ -660,7 +688,8 @@ class PaymentDetails extends StatelessWidget {
         width: 480,
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            _kv(context, 'Amount', naira(r['amount_ngn'] as num?)),
+            _kv(context, 'Amount', priceOf(r)),
+            if ('${r['currency'] ?? 'NGN'}' != 'NGN') _kv(context, 'Naira value when created', naira(r['amount_ngn'] as num?)),
             _kv(context, 'SchatzPay fee', naira(r['fee_ngn'] as num?)),
             _kv(context, 'You received',
                 naira(((r['amount_ngn'] as num?) ?? 0) - ((r['fee_ngn'] as num?) ?? 0))),
@@ -910,7 +939,7 @@ class _RefundsPageState extends State<RefundsPage> {
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           leading: const CircleAvatar(backgroundColor: tint, child: Icon(Icons.undo_rounded, color: brand)),
-                          title: Text(naira(r['amount_ngn'] as num?), style: const TextStyle(fontWeight: FontWeight.w800)),
+                          title: Text(priceOf(r), style: const TextStyle(fontWeight: FontWeight.w800)),
                           subtitle: Text(
                               'Payment ${(r['sp_payments'] as Map?)?['reference'] ?? ''} · ${when(r['created_at'])}'
                               '${(r['reason'] ?? '').toString().isNotEmpty ? '\n${r['reason']}' : ''}'),
@@ -1249,10 +1278,11 @@ class _TeamPageState extends State<TeamPage> {
   List<Map<String, dynamic>>? _rows;
 
   static const roles = {
-    'director': ('Director', 'Full access to everything. Only the owner can move money out.'),
+    'director': ('Director', 'Full access, sees the balance, can request and approve withdrawals. Max 5.'),
+    'manager': ('Manager', 'Full access to the dashboard, but the balance stays hidden.'),
     'refunds': ('Refunds', 'Payments and Refunds pages; can refund payments'),
     'blocking': ('Blocking', 'Blocked customers page; can block and unblock customers'),
-    'support': ('Customer support', 'Customer Support page and payments. Needs the Merchant plan and a verified wallet.'),
+    'support': ('Customer support', 'Customer Support page and payments. Needs a verified wallet.'),
   };
 
   @override
@@ -1311,13 +1341,15 @@ class _TeamPageState extends State<TeamPage> {
                   contentPadding: EdgeInsets.zero,
                   onChanged: (v) => set(() {
                     if (v == true) {
-                      if (e.key == 'director') {
+                      // Director and Manager already include everything.
+                      if (e.key == 'director' || e.key == 'manager') {
                         chosen
                           ..clear()
-                          ..add('director');
+                          ..add(e.key);
                       } else {
                         chosen
                           ..remove('director')
+                          ..remove('manager')
                           ..add(e.key);
                       }
                     } else {
@@ -1354,7 +1386,7 @@ class _TeamPageState extends State<TeamPage> {
   @override
   Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         PageTitle('Team',
-            sub: 'Give each member one or more roles. A Director can do everything.',
+            sub: 'Give each member one or more roles. Directors and Managers can do everything; only the owner and Directors see the balance.',
             action: PrimaryButton('Add member', _add, icon: Icons.person_add_rounded)),
         CardBox(
           child: _rows == null
@@ -1452,6 +1484,7 @@ class PaymentLinkDialog extends StatefulWidget {
 
 class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
   final _amount = TextEditingController();
+  String _currency = 'NGN';
   final _desc = TextEditingController();
   bool _busy = false;
   String? _error;
@@ -1469,7 +1502,7 @@ class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
       _error = null;
     });
     try {
-      final r = await Repo.createLink(widget.m.id, a, _desc.text);
+      final r = await Repo.createLink(widget.m.id, a, _desc.text, currency: _currency);
       if (!mounted) return;
       if (r['success'] == true) {
         setState(() {
@@ -1495,12 +1528,32 @@ class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
                   const Text('Send this link to a customer. They pay with SchatzWallet and the money lands in your Merchant Wallet.',
                       style: TextStyle(color: soft)),
                   const SizedBox(height: 16),
-                  TextField(
-                    controller: _amount,
-                    autofocus: true,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
-                    decoration: field('Amount (₦)', icon: Icons.payments_rounded),
+                  Row(children: [
+                    SizedBox(
+                      width: 120,
+                      child: DropdownButtonFormField<String>(
+                        initialValue: _currency,
+                        decoration: field('Currency'),
+                        items: [for (final c in currencies) DropdownMenuItem(value: c, child: Text(c))],
+                        onChanged: (v) => setState(() => _currency = v ?? 'NGN'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: _amount,
+                        autofocus: true,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
+                        decoration: field('Amount', icon: Icons.payments_rounded),
+                      ),
+                    ),
+                  ]),
+                  const SizedBox(height: 6),
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('The customer pays in Schatz at the rate of the moment.',
+                        style: TextStyle(color: soft, fontSize: 12.5)),
                   ),
                   const SizedBox(height: 12),
                   TextField(controller: _desc, decoration: field('What is it for? (optional)', icon: Icons.notes_rounded)),
@@ -1535,4 +1588,268 @@ class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
                 PrimaryButton('Open', () => web.window.open(_link!, '_blank'), icon: Icons.open_in_new_rounded),
               ],
       );
+}
+
+
+// ===================================================================
+// AUDIT LOG (owner, Directors, Managers)
+// ===================================================================
+class AuditPage extends StatefulWidget {
+  const AuditPage({super.key, required this.m});
+  final Merchant m;
+
+  @override
+  State<AuditPage> createState() => _AuditPageState();
+}
+
+class _AuditPageState extends State<AuditPage> {
+  List<Map<String, dynamic>>? _rows;
+  String _filter = 'all';
+
+  static const _filters = [
+    ('all', 'All'),
+    ('team', 'Team'),
+    ('money', 'Withdrawals'),
+    ('presence', 'Out / back'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await sb.rpc('sp_audit_list', params: {'p_merchant': widget.m.id, 'p_limit': 500});
+      if (mounted) setState(() => _rows = [for (final e in r as List) Map<String, dynamic>.from(e)]);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _rows = []);
+        toast(context, errText(e), error: true);
+      }
+    }
+  }
+
+  (IconData, Color, String) _describe(Map<String, dynamic> r) {
+    final d = Map<String, dynamic>.from((r['details'] as Map?) ?? {});
+    String roles(dynamic x) => [for (final e in (x as List?) ?? const []) Merchant.roleNames['$e'] ?? '$e'].join(', ');
+    final amt = d['amount_sfz'] != null ? sfz(d['amount_sfz'] as num?) : '';
+    return switch ('${r['action']}') {
+      'member_added' => (Icons.person_add_alt_1_rounded, green, 'Added ${d['member']} as ${roles(d['roles'])}'),
+      'member_removed' => (Icons.person_remove_rounded, red, 'Removed ${d['member']} (${roles(d['roles'])})'),
+      'roles_changed' => (Icons.manage_accounts_rounded, brand, 'Changed ${d['member']} to ${roles(d['roles'])}'),
+      'withdrawal_requested' => (Icons.outbox_rounded, const Color(0xFF9A6700), 'Requested a withdrawal of $amt'),
+      'withdrawal_approved' => (Icons.task_alt_rounded, green, 'Approved $amt withdrawal for ${d['requested_by']} · ${d['reference'] ?? ''}'),
+      'withdrawal_declined' => (Icons.block_rounded, red, 'Declined $amt withdrawal for ${d['requested_by']}'),
+      'withdrawal_owner' => (Icons.south_west_rounded, brand, 'Moved $amt to their SchatzWallet · ${d['reference'] ?? ''}'),
+      'out' => (Icons.logout_rounded, soft, 'Out: left the dashboard for more than 20 minutes'),
+      'back' => (Icons.login_rounded, soft, 'Back on the dashboard'),
+      _ => (Icons.info_outline_rounded, soft, '${r['action']}'),
+    };
+  }
+
+  bool _match(Map<String, dynamic> r) {
+    final a = '${r['action']}';
+    return switch (_filter) {
+      'team' => a.startsWith('member_') || a == 'roles_changed',
+      'money' => a.startsWith('withdrawal_'),
+      'presence' => a == 'out' || a == 'back',
+      _ => true,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = (_rows ?? []).where(_match).toList();
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      PageTitle('Audit log',
+          sub: 'Who did what, and when. Only the owner, Directors and Managers can see this.',
+          action: IconButton(onPressed: _load, icon: const Icon(Icons.refresh_rounded, color: brand))),
+      Wrap(spacing: 6, runSpacing: 6, children: [
+        for (final (k, l) in _filters)
+          ChoiceChip(
+            label: Text(l),
+            selected: _filter == k,
+            selectedColor: tint,
+            onSelected: (_) => setState(() => _filter = k),
+          ),
+      ]),
+      const SizedBox(height: 14),
+      CardBox(
+        child: _rows == null
+            ? const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(color: brand)))
+            : rows.isEmpty
+                ? const Empty(Icons.fact_check_outlined, 'Nothing yet', 'Team changes, withdrawals and time away show here.')
+                : Column(children: [
+                    for (final r in rows)
+                      Builder(builder: (_) {
+                        final (icon, color, text) = _describe(r);
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          child: Row(children: [
+                            CircleAvatar(radius: 18, backgroundColor: color.withValues(alpha: 0.12), child: Icon(icon, color: color, size: 19)),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                Text('${r['actor_name'] ?? 'Member'}',
+                                    style: const TextStyle(color: ink, fontWeight: FontWeight.w700)),
+                                Text(text, style: const TextStyle(color: soft, fontSize: 13)),
+                              ]),
+                            ),
+                            Text(when(r['at']), style: const TextStyle(color: soft, fontSize: 12.5)),
+                          ]),
+                        );
+                      }),
+                  ]),
+      ),
+    ]);
+  }
+}
+
+
+// ===================================================================
+// CONTACT SCHATZPAY (owner, Directors, Managers)
+// ===================================================================
+class ContactSchatzPayPage extends StatefulWidget {
+  const ContactSchatzPayPage({super.key, required this.m});
+  final Merchant m;
+
+  @override
+  State<ContactSchatzPayPage> createState() => _ContactSchatzPayPageState();
+}
+
+class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
+  List<Map<String, dynamic>>? _msgs;
+  final _text = TextEditingController();
+  final _scroll = ScrollController();
+  RealtimeChannel? _ch;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _ch = sb
+        .channel('contact-${widget.m.id}')
+        .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'merchant_admin_messages',
+            filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'merchant_id', value: widget.m.id),
+            callback: (_) => _load())
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    _ch?.unsubscribe();
+    _text.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await sb
+          .from('merchant_admin_messages')
+          .select('sender, sender_name, body, created_at')
+          .eq('merchant_id', widget.m.id)
+          .order('created_at', ascending: true);
+      await sb.rpc('sp_inbox_mark_read', params: {'p_merchant': widget.m.id, 'p_as_admin': false});
+      if (!mounted) return;
+      setState(() => _msgs = [for (final e in r as List) Map<String, dynamic>.from(e)]);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      });
+    } catch (e) {
+      if (mounted) setState(() => _msgs = []);
+    }
+  }
+
+  Future<void> _send() async {
+    final t = _text.text.trim();
+    if (t.isEmpty || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await sb.rpc('sp_contact_admin', params: {'p_merchant': widget.m.id, 'p_body': t});
+      _text.clear();
+      await _load();
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const PageTitle('Contact SchatzPay',
+            sub: 'Questions about payments, payouts, verification or your account. The SchatzPay team replies here.'),
+        SizedBox(
+          height: MediaQuery.sizeOf(context).height - 200,
+          child: CardBox(
+            padding: EdgeInsets.zero,
+            child: Column(children: [
+              Expanded(
+                child: Container(
+                  color: pageBg,
+                  child: _msgs == null
+                      ? const Center(child: CircularProgressIndicator(color: brand))
+                      : _msgs!.isEmpty
+                          ? const Center(
+                              child: Empty(Icons.support_agent_rounded, 'How can we help?',
+                                  'Send a message and the SchatzPay team will reply here.'))
+                          : ListView(controller: _scroll, padding: const EdgeInsets.all(16), children: [
+                              for (final m in _msgs!)
+                                Align(
+                                  alignment:
+                                      m['sender'] == 'merchant' ? Alignment.centerRight : Alignment.centerLeft,
+                                  child: Container(
+                                    constraints: const BoxConstraints(maxWidth: 560),
+                                    margin: const EdgeInsets.symmetric(vertical: 4),
+                                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+                                    decoration: BoxDecoration(
+                                      color: m['sender'] == 'merchant' ? const Color(0xFFEDE4FC) : Colors.white,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: line),
+                                    ),
+                                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                      Text('${m['sender_name'] ?? ''}',
+                                          style: const TextStyle(color: brand, fontWeight: FontWeight.w800, fontSize: 12.5)),
+                                      SelectableText('${m['body']}', style: const TextStyle(color: ink, height: 1.35)),
+                                      Align(
+                                        alignment: Alignment.bottomRight,
+                                        child: Text(when(m['created_at']),
+                                            style: const TextStyle(color: soft, fontSize: 11)),
+                                      ),
+                                    ]),
+                                  ),
+                                ),
+                            ]),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _text,
+                      minLines: 1,
+                      maxLines: 4,
+                      onSubmitted: (_) => _send(),
+                      decoration: field('Write to SchatzPay…'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: _busy ? null : _send,
+                    style: IconButton.styleFrom(backgroundColor: brand),
+                    icon: const Icon(Icons.send_rounded, color: Colors.white),
+                  ),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+      ]);
 }

@@ -45,6 +45,7 @@ class _GateState extends State<Gate> {
   bool _loading = true;
   List<Merchant> _merchants = [];
   Merchant? _current;
+  bool _hasPlan = false; // may register a new business
   StreamSubscription? _authSub;
 
   @override
@@ -76,7 +77,9 @@ class _GateState extends State<Gate> {
     _error = null;
     try {
       _merchants = await Repo.myMerchants();
-      _current = _merchants.isEmpty ? null : _merchants.first;
+      // Several businesses: let the user choose which one to open.
+      _current = _merchants.length == 1 ? _merchants.first : null;
+      _hasPlan = _merchants.isEmpty ? await Repo.hasMerchantPlan() : false;
     } catch (e) {
       _merchants = [];
       _current = null;
@@ -123,6 +126,14 @@ class _GateState extends State<Gate> {
         ),
       );
     }
+    if (_current == null && _merchants.length > 1) {
+      return MerchantPicker(
+        merchants: _merchants,
+        onPick: (m) => setState(() => _current = m),
+        onSignOut: _signOut,
+      );
+    }
+    if (_current == null && !_hasPlan) return NoAccessPage(onSignOut: _signOut);
     if (_current == null) return OnboardingPage(onDone: _load, onSignOut: _signOut);
     return Shell(
       key: ValueKey(_current!.id),
@@ -132,4 +143,108 @@ class _GateState extends State<Gate> {
       onSignOut: _signOut,
     );
   }
+}
+
+
+/// Signed in, but not on any business's team and no Merchant plan.
+class NoAccessPage extends StatelessWidget {
+  const NoAccessPage({super.key, required this.onSignOut});
+  final Future<void> Function() onSignOut;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const BrandMark(size: 40),
+              const SizedBox(height: 22),
+              const Icon(Icons.lock_outline_rounded, color: brand, size: 46),
+              const SizedBox(height: 12),
+              const Text('No access',
+                  style: TextStyle(color: ink, fontSize: 22, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              const SizedBox(
+                width: 420,
+                child: Text(
+                  'Your SchatzApp account is not on any SchatzPay business team. '
+                  'Ask the business owner, a Director or a Manager to add you, then sign in again.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: soft, height: 1.45),
+                ),
+              ),
+              const SizedBox(height: 20),
+              PrimaryButton('Sign out', onSignOut, icon: Icons.logout_rounded),
+            ]),
+          ),
+        ),
+      );
+}
+
+/// The user works for several businesses: choose one.
+class MerchantPicker extends StatelessWidget {
+  const MerchantPicker({super.key, required this.merchants, required this.onPick, required this.onSignOut});
+  final List<Merchant> merchants;
+  final ValueChanged<Merchant> onPick;
+  final Future<void> Function() onSignOut;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                const Center(child: BrandMark(size: 40)),
+                const SizedBox(height: 20),
+                const Text('Choose a business',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: ink, fontSize: 22, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                const Text('You are on more than one SchatzPay team.',
+                    textAlign: TextAlign.center, style: TextStyle(color: soft)),
+                const SizedBox(height: 18),
+                for (final m in merchants)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () => onPick(m),
+                      child: CardBox(
+                        child: Row(children: [
+                          CircleAvatar(
+                            backgroundColor: tint,
+                            child: Text(m.name.isEmpty ? '?' : m.name[0].toUpperCase(),
+                                style: const TextStyle(color: brand, fontWeight: FontWeight.w800)),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              Row(children: [
+                                Flexible(
+                                  child: Text(m.name,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(color: ink, fontWeight: FontWeight.w800, fontSize: 16)),
+                                ),
+                                if (m.verified)
+                                  const Padding(
+                                    padding: EdgeInsets.only(left: 4),
+                                    child: Icon(Icons.verified_rounded, color: Color(0xFF1D9BF0), size: 17),
+                                  ),
+                              ]),
+                              Text(m.roleLabel, style: const TextStyle(color: soft, fontSize: 13)),
+                            ]),
+                          ),
+                          const Icon(Icons.chevron_right_rounded, color: soft),
+                        ]),
+                      ),
+                    ),
+                  ),
+                TextButton(onPressed: onSignOut, child: const Text('Sign out')),
+              ]),
+            ),
+          ),
+        ),
+      );
 }

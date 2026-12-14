@@ -79,11 +79,20 @@ class Api {
   }
 }
 
-String naira(num v) {
+String naira(num v) => money(v, 'NGN');
+
+/// Amount in the currency the merchant set (₦, €, \$, £ ...).
+String money(num v, String currency) {
+  const symbols = {
+    'NGN': '₦', 'EUR': '€', 'USD': '\$', 'GBP': '£', 'GHS': 'GH₵', 'KES': 'KSh ',
+    'ZAR': 'R ', 'CAD': 'CA\$', 'AUD': 'A\$', 'JPY': '¥', 'CNY': 'CN¥', 'INR': '₹',
+  };
+  final cur = currency.toUpperCase();
   final s = v.toStringAsFixed(2);
   final parts = s.split('.');
   final whole = parts[0].replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
-  return '₦$whole.${parts[1]}';
+  final sym = symbols[cur];
+  return sym != null ? '$sym$whole.${parts[1]}' : '$cur $whole.${parts[1]}';
 }
 
 // ---------------------------------------------------------------------
@@ -122,7 +131,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
       Map<String, dynamic>.from((_pay?['merchant'] as Map?) ?? const {});
 
   bool get _accountOk =>
-      RegExp(r'^SFZ[0-9A-Z]{4,20}$').hasMatch(_account.text.trim().toUpperCase());
+      RegExp(r'^SFZ[0-9A-Z]{4,11}$').hasMatch(_account.text.trim().toUpperCase());
 
   @override
   void initState() {
@@ -456,7 +465,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
           ]),
         ),
         const SizedBox(width: 8),
-        Text(naira((_pay?['amount'] as num?) ?? 0),
+        Text(money((_pay?['amount'] as num?) ?? 0, '${_pay?['currency'] ?? 'NGN'}'),
             style: const TextStyle(color: _deep, fontSize: 17, fontWeight: FontWeight.w900)),
       ]),
     );
@@ -558,7 +567,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
         textCapitalization: TextCapitalization.characters,
         inputFormatters: [
           FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9]')),
-          LengthLimitingTextInputFormatter(24),
+          LengthLimitingTextInputFormatter(14), // SFZ + 11 characters
           TextInputFormatter.withFunction((o, n) => n.copyWith(text: n.text.toUpperCase())),
         ],
         style: const TextStyle(color: _ink, fontSize: 17, fontWeight: FontWeight.w600, letterSpacing: 0.5),
@@ -714,7 +723,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
             child: CircularProgressIndicator(strokeWidth: 5, color: _brand)),
         const SizedBox(height: 22),
         _title('Open SchatzApp to approve',
-            sub: 'A payment card for ${naira((_pay?['amount'] as num?) ?? 0)} to '
+            sub: 'A payment card for ${money((_pay?['amount'] as num?) ?? 0, '${_pay?['currency'] ?? 'NGN'}')} to '
                 '${_merchant['name'] ?? 'the merchant'} is waiting in '
                 '${_payerName?.isNotEmpty == true ? '$_payerName\'s' : 'your'} SchatzApp. '
                 'Enter your wallet PIN and tap Confirm Payment.'),
@@ -758,15 +767,15 @@ class _CheckoutPageState extends State<CheckoutPage> {
         Text('${_merchant['name'] ?? 'Merchant'}',
             style: const TextStyle(color: _ink, fontSize: 16, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
-        Text(naira(amount), style: const TextStyle(color: _ink, fontSize: 32, fontWeight: FontWeight.w900)),
+        Text(money(amount, '${_pay?['currency'] ?? 'NGN'}'), style: const TextStyle(color: _ink, fontSize: 32, fontWeight: FontWeight.w900)),
         const SizedBox(height: 18),
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(color: _tint, borderRadius: BorderRadius.circular(14)),
           child: Column(children: [
-            _row('Amount', naira(amount)),
+            _row('Amount', money(amount, '${_pay?['currency'] ?? 'NGN'}')),
             const SizedBox(height: 10),
-            _row('Amount Paid', naira(amount)),
+            _row('Amount Paid', money(amount, '${_pay?['currency'] ?? 'NGN'}')),
             const SizedBox(height: 10),
             _row('Reference', '${_pay?['reference'] ?? ''}'),
           ]),

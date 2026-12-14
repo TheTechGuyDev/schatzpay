@@ -38,11 +38,14 @@ class Merchant {
   bool get verified => row['verified'] == true;
   num get balance => (row['balance_sfz'] as num?) ?? 0;
 
-  /// The real owner (only they can move money out).
+  /// The real owner (only they can move money out directly).
   bool get isOwner => roles.contains('owner');
 
-  /// Owner or Director: full access.
-  bool get isBoss => isOwner || roles.contains('director');
+  /// Owner, Director or Manager: full access to the dashboard.
+  bool get isBoss => isOwner || roles.contains('director') || roles.contains('manager');
+
+  /// Owner or Director: can see the balance (Managers see •••).
+  bool get canSeeBalance => isOwner || roles.contains('director');
   bool get canRefund => isBoss || roles.contains('refunds');
   bool get canBlock => isBoss || roles.contains('blocking');
   bool get canSupport => isBoss || roles.contains('support');
@@ -51,12 +54,14 @@ class Merchant {
   String get roleLabel {
     if (isOwner) return 'Owner';
     if (roles.contains('director')) return 'Director';
+    if (roles.contains('manager')) return 'Manager';
     return roles.map((r) => roleNames[r] ?? r).join(', ');
   }
 
   static const roleNames = {
     'owner': 'Owner',
     'director': 'Director',
+    'manager': 'Manager',
     'refunds': 'Refunds',
     'blocking': 'Blocking',
     'support': 'Customer support',
@@ -70,28 +75,24 @@ List<String> _rolesOf(Map r) {
 }
 
 class Repo {
-  /// Every merchant I belong to (owner first).
+  /// Every merchant I belong to (owner first). The balance only comes back
+  /// for the owner and Directors.
   static Future<List<Merchant>> myMerchants() async {
-    final mem = await sb.from('merchant_members').select('merchant_id, role, roles').eq('user_id', myId);
-    final roles = {for (final r in mem as List) '${r['merchant_id']}': _rolesOf(r)};
-    if (roles.isEmpty) return [];
-    final rows = await sb.from('merchants').select().inFilter('id', roles.keys.toList());
+    final rows = await sb.rpc('sp_my_merchant_rows');
     final list = <Merchant>[
-      for (final r in rows as List) Merchant(Map<String, dynamic>.from(r), roles['${r['id']}'] ?? const ['support']),
+      for (final r in rows as List)
+        Merchant(Map<String, dynamic>.from(r as Map), _rolesOf({'roles': r['my_roles']})),
     ];
     list.sort((a, b) => (a.isOwner ? 0 : 1).compareTo(b.isOwner ? 0 : 1));
     return list;
   }
 
   static Future<Merchant?> reload(Merchant m) async {
-    final r = await sb.from('merchants').select().eq('id', m.id).maybeSingle();
-    if (r == null) return null;
-    List<String> roles = m.roles;
-    try {
-      final x = await sb.rpc('sp_my_roles', params: {'p_merchant': m.id});
-      if (x is List && x.isNotEmpty) roles = [for (final e in x) '$e'];
-    } catch (_) {}
-    return Merchant(Map<String, dynamic>.from(r), roles);
+    final all = await myMerchants();
+    for (final x in all) {
+      if (x.id == m.id) return x;
+    }
+    return null;
   }
 
   static Future<bool> hasMerchantPlan() async {
@@ -235,10 +236,12 @@ class Repo {
         'reason': reason.trim().isEmpty ? null : reason.trim(),
       });
 
-  static Future<Map<String, dynamic>> createLink(String merchantId, num amount, String description) =>
+  static Future<Map<String, dynamic>> createLink(String merchantId, num amount, String description,
+          {String currency = 'NGN'}) =>
       _edge('dashboard/create-link', {
         'merchant_id': merchantId,
         'amount': amount,
+        'currency': currency,
         'description': description.trim().isEmpty ? null : description.trim(),
       });
 
@@ -261,3 +264,22 @@ class Repo {
     }
   }
 }
+
+
+/// Amount in the currency the payment was priced in (₦, €, \$, £ ...).
+String money(num? v, String? currency) {
+  const symbols = {
+    'NGN': '₦', 'EUR': '€', 'USD': '\$', 'GBP': '£', 'GHS': 'GH₵', 'KES': 'KSh ',
+    'ZAR': 'R ', 'CAD': 'CA\$', 'AUD': 'A\$', 'JPY': '¥', 'CNY': 'CN¥', 'INR': '₹',
+  };
+  final cur = (currency ?? 'NGN').toUpperCase();
+  if (cur == 'NGN') return naira(v);
+  final f = NumberFormat('#,##0.00').format(v ?? 0);
+  final sym = symbols[cur];
+  return sym != null ? '$sym$f' : '$cur $f';
+}
+
+/// A payment's price as the merchant set it.
+String priceOf(Map r) => money((r['amount'] as num?) ?? (r['amount_ngn'] as num?), '${r['currency'] ?? 'NGN'}');
+
+const currencies = ['NGN', 'EUR', 'USD', 'GBP', 'GHS', 'KES', 'ZAR', 'CAD', 'AUD'];

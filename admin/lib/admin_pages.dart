@@ -33,11 +33,31 @@ class _AdminShellState extends State<AdminShell> {
     (Icons.tune_rounded, 'Fees and limits'),
     (Icons.admin_panel_settings_rounded, 'Admins'),
     (Icons.headset_mic_rounded, 'Support chats'),
+    (Icons.mark_unread_chat_alt_outlined, 'Merchant inbox'),
+    (Icons.flag_outlined, 'Flags'),
   ];
+
+  // Which admin roles see each page (Main admins see everything).
+  static const _who = [
+    {'reviewer', 'finance', 'support'}, // Overview
+    {'reviewer'}, // Merchants
+    {'finance'}, // Payments
+    {'finance'}, // Fees and limits
+    <String>{}, // Admins (main only)
+    {'support'}, // Support chats
+    {'support'}, // Merchant inbox
+    {'support'}, // Flags
+  ];
+
+  String _role = '';
+  bool _can(int i) => _role == 'main' || _who[i].contains(_role);
 
   @override
   void initState() {
     super.initState();
+    sb.rpc('sp_my_admin_role').then((r) {
+      if (mounted) setState(() => _role = '${r ?? ''}');
+    }).catchError((_) {});
     void changed(_) {
       _deb?.cancel();
       _deb = Timer(const Duration(milliseconds: 700), () => _tick.value++);
@@ -67,7 +87,18 @@ class _AdminShellState extends State<AdminShell> {
               padding: EdgeInsets.fromLTRB(20, 0, 20, 18),
               child: Text('Admin', style: TextStyle(color: brand, fontWeight: FontWeight.w800)),
             ),
+            if (_role.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                child: StatusChip(switch (_role) {
+                  'main' => 'Main admin',
+                  'reviewer' => 'Reviewer',
+                  'finance' => 'Finance',
+                  _ => 'Support',
+                }),
+              ),
             for (final (i, it) in _items.indexed)
+              if (_can(i))
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
                 child: ListTile(
@@ -113,8 +144,12 @@ class _AdminShellState extends State<AdminShell> {
               1 => MerchantsPage(key: ValueKey('m$t')),
               2 => AllPaymentsPage(key: ValueKey('p$t')),
               3 => const FeesPage(),
+              _ when !_can(_page) => const Empty(Icons.lock_outline_rounded, 'Not for your role',
+                  'Ask a main admin if you need this page.'),
               4 => const AdminsPage(),
-              _ => const AdminSupportPage(),
+              5 => const AdminSupportPage(),
+              6 => const MerchantInboxPage(),
+              _ => const FlagsPage(),
             },
           ),
         ),
@@ -156,13 +191,13 @@ class _AdminOverviewState extends State<AdminOverview> {
       final r = await Future.wait([
         sb.rpc('sp_admin_merchants'),
         sb.rpc('sp_admin_payments', params: {'p_limit': 2000}),
-        sb.from('sp_fee_ledger').select('fee_ngn'),
+        sb.from('sp_fee_ledger').select('fee_sfz'),
       ]);
       if (!mounted) return;
       setState(() {
         _m = [for (final e in r[0] as List) Map<String, dynamic>.from(e)];
         _p = [for (final e in r[1] as List) Map<String, dynamic>.from(e)];
-        _fees = (r[2] as List).fold<num>(0, (a, e) => a + ((e['fee_ngn'] as num?) ?? 0));
+        _fees = (r[2] as List).fold<num>(0, (a, e) => a + ((e['fee_sfz'] as num?) ?? 0));
       });
     } catch (e) {
       if (mounted) toast(context, errText(e), error: true);
@@ -195,13 +230,13 @@ class _AdminOverviewState extends State<AdminOverview> {
     if (_m == null) return const Padding(padding: EdgeInsets.all(60), child: Center(child: CircularProgressIndicator(color: brand)));
     final m = _m!, p = _p ?? [];
     bool paid(Map r) => ['success', 'refunded', 'partially_refunded'].contains(r['status']);
-    final volume = p.where(paid).fold<num>(0, (a, r) => a + ((r['amount_ngn'] as num?) ?? 0));
+    final volume = p.where(paid).fold<num>(0, (a, r) => a + ((r['amount_sfz'] as num?) ?? 0));
     final pending = m.where((x) => x['status'] == 'pending').toList();
     final stats = [
       _stat('Waiting for review', '${pending.length}', Icons.pending_actions_rounded, onTap: () => widget.onOpen(1)),
       _stat('Approved merchants', '${m.where((x) => x['status'] == 'approved').length}', Icons.verified_rounded),
-      _stat('Payment volume', naira(volume), Icons.payments_rounded, onTap: () => widget.onOpen(2)),
-      _stat('Fees earned', naira(_fees), Icons.savings_rounded),
+      _stat('Payment volume', sfz(volume), Icons.payments_rounded, onTap: () => widget.onOpen(2)),
+      _stat('Fees earned', sfz(_fees), Icons.savings_rounded),
     ];
     final wide = MediaQuery.sizeOf(context).width > 760;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -361,7 +396,7 @@ class _MerchantReviewState extends State<MerchantReview> {
 
   Future<void> _load() async {
     try {
-      final m = await sb.from('merchants').select().eq('id', widget.id).single();
+      final m = await sb.rpc('sp_admin_merchant', params: {'p_id': widget.id});
       final d = await sb.from('merchant_directors').select().eq('merchant_id', widget.id).order('created_at', ascending: true);
       final list = await sb.rpc('sp_admin_merchants');
       if (!mounted) return;
@@ -638,8 +673,14 @@ class _AllPaymentsPageState extends State<AllPaymentsPage> {
                             ]),
                           ),
                           Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                            Text(naira(r['amount_ngn'] as num?), style: const TextStyle(color: ink, fontWeight: FontWeight.w800)),
-                            Text('Fee ${naira(r['fee_ngn'] as num?)}', style: const TextStyle(color: soft, fontSize: 12)),
+                            // Amounts in Schatz (the price the merchant set, when not paid yet).
+                            Text(
+                                r['amount_sfz'] != null
+                                    ? sfz(r['amount_sfz'] as num?)
+                                    : '${r['currency'] ?? 'NGN'} ${(r['amount'] ?? r['amount_ngn'])}',
+                                style: const TextStyle(color: ink, fontWeight: FontWeight.w800)),
+                            Text(r['fee_sfz'] != null ? 'Fee ${sfz(r['fee_sfz'] as num?)}' : 'Not paid yet',
+                                style: const TextStyle(color: soft, fontSize: 12)),
                           ]),
                           const SizedBox(width: 10),
                           StatusChip('${r['status']}'),
@@ -763,7 +804,7 @@ class _AdminsPageState extends State<AdminsPage> {
   Future<void> _setRole(Map r, String role) async {
     try {
       await sb.rpc('sp_admin_add', params: {'p_account': r['account'], 'p_role': role});
-      if (mounted) toast(context, role == 'main' ? 'Now a main admin' : 'Now an admin');
+      if (mounted) toast(context, 'Role updated');
       _load();
     } catch (e) {
       if (mounted) toast(context, errText(e), error: true);
@@ -799,7 +840,7 @@ class _AdminsPageState extends State<AdminsPage> {
     final rows = _rows;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       PageTitle('Admins',
-          sub: 'Main admins can add and remove admins and change fees. Admins review merchants.',
+          sub: 'Main: everything. Reviewer: merchants and KYC. Finance: payments and fees. Support: support chats, merchant inbox and flags.',
           action: _main ? PrimaryButton('Add admin', _add, icon: Icons.person_add_alt_1_rounded) : null),
       CardBox(
         child: rows == null
@@ -826,14 +867,14 @@ class _AdminsPageState extends State<AdminsPage> {
                                   style: const TextStyle(color: soft, fontSize: 12.5)),
                             ]),
                           ),
-                          StatusChip(r['role'] == 'main' ? 'Main admin' : 'Admin'),
+                          StatusChip(_roleName('${r['role']}')),
                           if (_main)
                             PopupMenuButton<String>(
                               icon: const Icon(Icons.more_vert_rounded, color: soft),
                               onSelected: (v) => v == 'remove' ? _remove(r) : _setRole(r, v),
                               itemBuilder: (_) => [
-                                if (r['role'] != 'main') const PopupMenuItem(value: 'main', child: Text('Make main admin')),
-                                if (r['role'] == 'main') const PopupMenuItem(value: 'admin', child: Text('Make admin only')),
+                                for (final (k, l) in _adminRoles)
+                                  if (r['role'] != k) PopupMenuItem(value: k, child: Text('Make $l')),
                                 const PopupMenuItem(value: 'remove', child: Text('Remove', style: TextStyle(color: red))),
                               ],
                             ),
@@ -854,7 +895,7 @@ class _AddAdminDialog extends StatefulWidget {
 
 class _AddAdminDialogState extends State<_AddAdminDialog> {
   final _acc = TextEditingController();
-  String _role = 'admin';
+  String _role = 'reviewer';
   bool _busy = false;
   String? _error;
 
@@ -895,10 +936,12 @@ class _AddAdminDialogState extends State<_AddAdminDialog> {
             const SizedBox(height: 12),
             RadioGroup<String>(
               groupValue: _role,
-              onChanged: (v) => setState(() => _role = v ?? 'admin'),
+              onChanged: (v) => setState(() => _role = v ?? 'reviewer'),
               child: const Column(children: [
-                RadioListTile(value: 'admin', title: Text('Admin'), subtitle: Text('Reviews merchants and sees payments')),
-                RadioListTile(value: 'main', title: Text('Main admin'), subtitle: Text('Also adds or removes admins and changes fees')),
+                RadioListTile(value: 'main', title: Text('Main admin'), subtitle: Text('Everything, including admins')),
+                RadioListTile(value: 'reviewer', title: Text('Reviewer'), subtitle: Text('Merchants and KYC')),
+                RadioListTile(value: 'finance', title: Text('Finance'), subtitle: Text('Payments and fees')),
+                RadioListTile(value: 'support', title: Text('Support'), subtitle: Text('Support chats, merchant inbox and flags')),
               ]),
             ),
             if (_error != null) Text(_error!, style: const TextStyle(color: red)),
@@ -1201,4 +1244,460 @@ class _AdminSupportPageState extends State<AdminSupportPage> {
         ),
     ]);
   }
+}
+
+
+const _adminRoles = [
+  ('main', 'Main admin'),
+  ('reviewer', 'Reviewer'),
+  ('finance', 'Finance'),
+  ('support', 'Support'),
+];
+
+String _roleName(String r) => _adminRoles.where((x) => x.$1 == r).map((x) => x.$2).firstOrNull ?? r;
+
+// ---------------------------------------------------------------------
+// MERCHANT INBOX: businesses writing to the SchatzPay team.
+// ---------------------------------------------------------------------
+class MerchantInboxPage extends StatefulWidget {
+  const MerchantInboxPage({super.key});
+
+  @override
+  State<MerchantInboxPage> createState() => _MerchantInboxPageState();
+}
+
+class _MerchantInboxPageState extends State<MerchantInboxPage> {
+  List<Map<String, dynamic>>? _rows;
+  Map<String, dynamic>? _open;
+  List<Map<String, dynamic>>? _msgs;
+  final _text = TextEditingController();
+  RealtimeChannel? _ch;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _ch = sb
+        .channel('admin-inbox')
+        .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'merchant_admin_messages',
+            callback: (_) {
+              _load();
+              if (_open != null) _openThread(_open!, keep: true);
+            })
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    _ch?.unsubscribe();
+    _text.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await sb.rpc('sp_admin_inbox');
+      if (mounted) setState(() => _rows = [for (final e in r as List) Map<String, dynamic>.from(e)]);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _rows = []);
+        toast(context, errText(e), error: true);
+      }
+    }
+  }
+
+  Future<void> _openThread(Map<String, dynamic> r, {bool keep = false}) async {
+    if (!keep) {
+      setState(() {
+        _open = r;
+        _msgs = null;
+      });
+    }
+    try {
+      final m = await sb
+          .from('merchant_admin_messages')
+          .select('sender, sender_name, body, created_at')
+          .eq('merchant_id', '${r['merchant_id']}')
+          .order('created_at', ascending: true);
+      await sb.rpc('sp_inbox_mark_read', params: {'p_merchant': r['merchant_id'], 'p_as_admin': true});
+      if (mounted && _open?['merchant_id'] == r['merchant_id']) {
+        setState(() => _msgs = [for (final e in m as List) Map<String, dynamic>.from(e)]);
+      }
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+  }
+
+  Future<void> _reply() async {
+    final t = _text.text.trim();
+    if (t.isEmpty || _open == null || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await sb.rpc('sp_admin_inbox_reply', params: {'p_merchant': _open!['merchant_id'], 'p_body': t});
+      _text.clear();
+      await _openThread(_open!, keep: true);
+      _load();
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Widget _thread() {
+    final o = _open;
+    if (o == null) {
+      return const Center(child: Empty(Icons.mark_unread_chat_alt_outlined, 'Pick a business', 'Merchants write here from their dashboard.'));
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+        child: Text('${o['merchant_name']}', style: const TextStyle(color: ink, fontSize: 17, fontWeight: FontWeight.w800)),
+      ),
+      const Divider(height: 1, color: line),
+      Expanded(
+        child: Container(
+          color: pageBg,
+          child: _msgs == null
+              ? const Center(child: CircularProgressIndicator(color: brand))
+              : ListView(padding: const EdgeInsets.all(16), children: [
+                  for (final m in _msgs!)
+                    Align(
+                      alignment: m['sender'] == 'admin' ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 520),
+                        margin: const EdgeInsets.symmetric(vertical: 4),
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+                        decoration: BoxDecoration(
+                          color: m['sender'] == 'admin' ? const Color(0xFFEDE4FC) : Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: line),
+                        ),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text('${m['sender_name'] ?? ''}',
+                              style: TextStyle(
+                                  color: m['sender'] == 'admin' ? brand : ink,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12.5)),
+                          SelectableText('${m['body']}', style: const TextStyle(color: ink, height: 1.35)),
+                          Align(
+                            alignment: Alignment.bottomRight,
+                            child: Text(when(m['created_at']), style: const TextStyle(color: soft, fontSize: 11)),
+                          ),
+                        ]),
+                      ),
+                    ),
+                ]),
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(children: [
+          Expanded(
+            child: TextField(
+              controller: _text,
+              minLines: 1,
+              maxLines: 4,
+              onSubmitted: (_) => _reply(),
+              decoration: field('Reply as SchatzPay Support'),
+            ),
+          ),
+          const SizedBox(width: 8),
+          IconButton.filled(
+            onPressed: _busy ? null : _reply,
+            style: IconButton.styleFrom(backgroundColor: brand),
+            icon: const Icon(Icons.send_rounded, color: Colors.white),
+          ),
+        ]),
+      ),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _rows;
+    final list = rows == null
+        ? const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(color: brand)))
+        : rows.isEmpty
+            ? const Empty(Icons.inbox_outlined, 'No messages yet', 'When a business contacts SchatzPay, it shows here.')
+            : Column(children: [
+                for (final r in rows)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => _openThread(r),
+                    child: Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: _open?['merchant_id'] == r['merchant_id'] ? tint : Colors.transparent,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(children: [
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text('${r['merchant_name']}', style: const TextStyle(color: ink, fontWeight: FontWeight.w700)),
+                            Text('${r['last_sender'] == 'admin' ? 'You: ' : ''}${r['last_body'] ?? ''}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: soft, fontSize: 12.5)),
+                          ]),
+                        ),
+                        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                          Text(when(r['last_at']), style: const TextStyle(color: soft, fontSize: 11.5)),
+                          if (((r['unread'] as num?) ?? 0) > 0)
+                            Container(
+                              margin: const EdgeInsets.only(top: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                              decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(10)),
+                              child: Text('${r['unread']}',
+                                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
+                            ),
+                        ]),
+                      ]),
+                    ),
+                  ),
+              ]);
+    final wide = MediaQuery.sizeOf(context).width >= 980;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const PageTitle('Merchant inbox', sub: 'Businesses contacting the SchatzPay team'),
+      if (!wide)
+        CardBox(child: list)
+      else
+        SizedBox(
+          height: MediaQuery.sizeOf(context).height - 170,
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            SizedBox(width: 380, child: CardBox(child: SingleChildScrollView(child: list))),
+            const SizedBox(width: 16),
+            Expanded(child: CardBox(padding: EdgeInsets.zero, child: _thread())),
+          ]),
+        ),
+    ]);
+  }
+}
+
+class FlagsPage extends StatefulWidget {
+  const FlagsPage({super.key});
+
+  @override
+  State<FlagsPage> createState() => _FlagsPageState();
+}
+
+class _FlagsPageState extends State<FlagsPage> {
+  String _tab = 'open';
+  List<Map<String, dynamic>>? _rows;
+  RealtimeChannel? _ch;
+  final _busy = <String>{};
+
+  static const _sources = {
+    'support_message': 'Support message',
+    'inbox_message': 'Message to SchatzPay',
+    'merchant_profile': 'Business profile',
+    'merchant_kyc': 'Business document',
+    'director_kyc': 'Director upload',
+    'payment_description': 'Payment description',
+    'payment_fraud': 'Payment pattern',
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _ch = sb
+        .channel('admin-flags')
+        .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'safety_flags', callback: (_) => _load())
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    _ch?.unsubscribe();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await sb.rpc('sp_admin_flags', params: {'p_status': _tab});
+      if (mounted) setState(() => _rows = [for (final e in r as List) Map<String, dynamic>.from(e)]);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _rows = []);
+        toast(context, errText(e), error: true);
+      }
+    }
+  }
+
+  Future<void> _act(Map<String, dynamic> f, String action) async {
+    final id = '${f['id']}';
+    if (action == 'delete' &&
+        !await confirm(context, 'Delete this content?', 'It is removed for good. This cannot be undone.',
+            ok: 'Delete', danger: true)) {
+      return;
+    }
+    if (action == 'suspend' &&
+        !await confirm(context, 'Suspend ${f['merchant_name'] ?? 'this business'}?',
+            'The business can no longer take payments until an admin approves it again.',
+            ok: 'Suspend', danger: true)) {
+      return;
+    }
+    setState(() => _busy.add(id));
+    try {
+      await sb.rpc('sp_admin_flag_action', params: {'p_flag': id, 'p_action': action});
+      if (mounted) {
+        toast(context, switch (action) {
+          'restore' => 'Restored',
+          'dismiss' => 'Dismissed',
+          'suspend' => 'Business suspended',
+          _ => 'Deleted',
+        });
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+    if (mounted) setState(() => _busy.remove(id));
+  }
+
+  Future<void> _openFile(Map<String, dynamic> f) async {
+    final path = '${f['file_path'] ?? ''}';
+    if (path.isEmpty) return;
+    try {
+      final url = path.startsWith('http')
+          ? path
+          : await sb.storage.from('${f['bucket']}').createSignedUrl(path, 300);
+      web.window.open(url, '_blank');
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+  }
+
+  Widget _card(Map<String, dynamic> f) {
+    final id = '${f['id']}';
+    final fraud = f['source'] == 'payment_fraud';
+    final status = '${f['status']}';
+    final reasons = [for (final r in (f['reasons'] as List? ?? [])) '$r'];
+    final busy = _busy.contains(id);
+    final canDelete = !fraud && f['source'] != 'merchant_kyc' && f['source'] != 'director_kyc' &&
+        !(f['source'] == 'merchant_profile' && f['field'] == 'business_name');
+    return CardBox(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(fraud ? Icons.gpp_maybe_outlined : Icons.visibility_off_outlined, color: fraud ? red : brand, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '${_sources[f['source']] ?? f['source']}'
+              '${(f['field'] ?? '') != '' && !fraud ? ' · ${'${f['field']}'.replaceAll('_', ' ')}' : ''}',
+              style: const TextStyle(color: ink, fontWeight: FontWeight.w800),
+            ),
+          ),
+          _Pill(
+              status == 'hidden'
+                  ? 'Hidden'
+                  : status == 'flagged'
+                      ? 'Flagged'
+                      : status == 'restored'
+                          ? 'Restored'
+                          : 'Deleted',
+              status == 'hidden' || status == 'flagged' ? red : soft),
+        ]),
+        const SizedBox(height: 6),
+        Text(
+          [
+            if (f['merchant_name'] != null) 'Business: ${f['merchant_name']}${f['merchant_status'] == 'suspended' ? ' (suspended)' : ''}',
+            if (f['user_name'] != null) 'By: ${f['user_name']}',
+            when(f['created_at']),
+            f['detector'] == 'ai' ? 'Found by AI' : 'Found by rules',
+          ].join('  ·  '),
+          style: const TextStyle(color: soft, fontSize: 12.5),
+        ),
+        const SizedBox(height: 8),
+        Wrap(spacing: 6, runSpacing: 6, children: [for (final r in reasons) _Pill(r, red)]),
+        if ('${f['excerpt'] ?? ''}'.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: pageBg, borderRadius: BorderRadius.circular(10), border: Border.all(color: line)),
+            child: SelectableText('${f['excerpt']}', style: const TextStyle(color: ink, height: 1.35)),
+          ),
+        ],
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          if ('${f['file_path'] ?? ''}'.isNotEmpty)
+            OutlinedButton.icon(
+                onPressed: () => _openFile(f),
+                icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                label: const Text('Open file')),
+          if (_tab == 'open') ...[
+            if (canDelete)
+              FilledButton.icon(
+                onPressed: busy ? null : () => _act(f, 'delete'),
+                style: FilledButton.styleFrom(backgroundColor: red),
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: const Text('Delete'),
+              ),
+            OutlinedButton.icon(
+              onPressed: busy ? null : () => _act(f, fraud ? 'dismiss' : 'restore'),
+              icon: Icon(fraud ? Icons.check_rounded : Icons.restore_rounded, size: 18),
+              label: Text(fraud ? 'Not fraud' : 'Restore'),
+            ),
+            if (f['merchant_id'] != null && f['merchant_status'] != 'suspended')
+              OutlinedButton.icon(
+                onPressed: busy ? null : () => _act(f, 'suspend'),
+                style: OutlinedButton.styleFrom(foregroundColor: red),
+                icon: const Icon(Icons.block_rounded, size: 18),
+                label: const Text('Suspend merchant'),
+              ),
+          ],
+        ]),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _rows;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const PageTitle('Flags',
+          sub: 'Content the safety monitor hid automatically, and suspicious payments. Merchants are not told.'),
+      SegmentedButton<String>(
+        segments: const [
+          ButtonSegment(value: 'open', label: Text('Needs review')),
+          ButtonSegment(value: 'done', label: Text('Reviewed')),
+        ],
+        selected: {_tab},
+        onSelectionChanged: (v) {
+          setState(() {
+            _tab = v.first;
+            _rows = null;
+          });
+          _load();
+        },
+      ),
+      const SizedBox(height: 14),
+      if (rows == null)
+        const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(color: brand)))
+      else if (rows.isEmpty)
+        CardBox(
+            child: Empty(Icons.verified_user_outlined, _tab == 'open' ? 'Nothing to review' : 'Nothing reviewed yet',
+                'Flagged messages, uploads and payments show here.'))
+      else
+        for (final f in rows) Padding(padding: const EdgeInsets.only(bottom: 12), child: _card(f)),
+    ]);
+  }
+}
+
+class _Pill extends StatelessWidget {
+  const _Pill(this.text, this.color);
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+        decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(20)),
+        child: Text(text, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700)),
+      );
 }

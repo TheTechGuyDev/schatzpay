@@ -290,10 +290,10 @@ class _ShellState extends State<Shell> {
           callback: (_) => _changed(),
         )
         .onPostgresChanges(
-          event: PostgresChangeEvent.update,
+          event: PostgresChangeEvent.insert,
           schema: 'public',
-          table: 'merchants',
-          filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'id', value: _m.id),
+          table: 'merchant_ledger',
+          filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'merchant_id', value: _m.id),
           callback: (_) => _changed(),
         )
         .subscribe();

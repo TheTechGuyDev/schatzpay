@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 
 const deep = Color(0xFF3F14B8);
 const brand = Color(0xFF5B21D6);
@@ -184,4 +185,26 @@ class BrandMark extends StatelessWidget {
             style: TextStyle(
                 color: light ? Colors.white : ink, fontSize: size * 0.68, fontWeight: FontWeight.w800)),
       ]);
+}
+
+/// The Schatz coin icon (same as in SchatzApp).
+const IconData kSchatzIcon = IconData(0xe900, fontFamily: 'Icomoon');
+
+/// An amount in Schatz with the Schatz icon, e.g. [S] 1,250.50
+class SfzAmount extends StatelessWidget {
+  const SfzAmount(this.value, {super.key, this.style, this.hidden = false});
+  final num? value;
+  final TextStyle? style;
+  final bool hidden;
+
+  @override
+  Widget build(BuildContext context) {
+    final st = DefaultTextStyle.of(context).style.merge(style);
+    final size = (st.fontSize ?? 14) * 0.95;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(kSchatzIcon, size: size, color: st.color),
+      SizedBox(width: size * 0.25),
+      Text(hidden ? '•••••' : NumberFormat('#,##0.##').format(value ?? 0), style: st),
+    ]);
+  }
 }

@@ -331,7 +331,8 @@ class _CustomerSupportPageState extends State<CustomerSupportPage> {
     final wide = MediaQuery.sizeOf(context).width >= 980;
     if (!wide) return CardBox(child: _list());
     return SizedBox(
-      height: MediaQuery.sizeOf(context).height - 120,
+      // Fill the screen down to the bottom (page padding is 20 top and bottom).
+      height: (MediaQuery.sizeOf(context).height - 40).clamp(480.0, double.infinity),
       child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(
           width: 380,
@@ -532,7 +533,8 @@ class _CaseViewState extends State<CaseView> {
           Row(mainAxisSize: MainAxisSize.min, children: [
             if (s == 'ai') const Icon(Icons.smart_toy_outlined, size: 15, color: brand),
             if (s == 'agent') const Icon(Icons.support_agent_rounded, size: 15, color: brand),
-            if (!customer) const SizedBox(width: 4),
+            if (customer) const Icon(Icons.person_rounded, size: 15, color: ink),
+            const SizedBox(width: 4),
             Text(who, style: TextStyle(color: customer ? ink : brand, fontWeight: FontWeight.w800, fontSize: 13)),
           ]),
           const SizedBox(height: 3),

@@ -502,6 +502,8 @@ class OverviewPage extends StatefulWidget {
 class _OverviewPageState extends State<OverviewPage> {
   List<Map<String, dynamic>>? _rows;
   double _rate = 0;
+  String _show = 'SFZ'; // Schatz by default, or the business's own currency
+  double _localRate = 0;
 
   @override
   void initState() {
@@ -514,6 +516,21 @@ class _OverviewPageState extends State<OverviewPage> {
     Repo.ngnPerSfz().then((v) {
       if (mounted) setState(() => _rate = v);
     });
+    final cur = widget.m.localCurrency;
+    if (cur.isNotEmpty) {
+      Repo.perSfz(cur).then((v) {
+        if (mounted) setState(() => _localRate = v);
+      });
+    }
+  }
+
+  /// A Schatz amount shown in Schatz (with the icon) or the local currency.
+  Widget _amt(num v, {TextStyle? style}) {
+    final cur = widget.m.localCurrency;
+    if (_show != 'SFZ' && cur.isNotEmpty && _localRate > 0) {
+      return Text(money(v * _localRate, cur), style: style);
+    }
+    return SfzAmount(v, style: style);
   }
 
   @override
@@ -524,16 +541,31 @@ class _OverviewPageState extends State<OverviewPage> {
     DateTime? at(Map r) => DateTime.tryParse('${r['paid_at'] ?? ''}')?.toLocal();
     final today = rows.where((r) => paid(r) && at(r) != null && DateUtils.isSameDay(at(r), now));
     final month = rows.where((r) => paid(r) && at(r) != null && at(r)!.year == now.year && at(r)!.month == now.month);
-    num sum(Iterable<Map> l) => l.fold<num>(0, (a, r) => a + ((r['amount_ngn'] as num?) ?? 0));
-    num fees(Iterable<Map> l) => l.fold<num>(0, (a, r) => a + ((r['fee_ngn'] as num?) ?? 0));
-    final refunded = rows.fold<num>(0, (a, r) => a + ((r['refunded_ngn'] as num?) ?? 0));
+    // Totals in Schatz (what was actually paid).
+    num sum(Iterable<Map> l) => l.fold<num>(0, (a, r) => a + ((r['amount_sfz'] as num?) ?? 0));
+    num fees(Iterable<Map> l) => l.fold<num>(0, (a, r) => a + ((r['fee_sfz'] as num?) ?? 0));
+    final refunded = rows.fold<num>(0, (a, r) {
+      final ngn = (r['amount_ngn'] as num?) ?? 0;
+      final back = (r['refunded_ngn'] as num?) ?? 0;
+      final paidSfz = (r['amount_sfz'] as num?) ?? 0;
+      return a + (ngn > 0 ? paidSfz * back / ngn : 0);
+    });
+    const big = TextStyle(color: ink, fontSize: 21, fontWeight: FontWeight.w800);
+    const small = TextStyle(color: soft, fontSize: 12);
 
     final wide = MediaQuery.sizeOf(context).width > 760;
     final stats = [
-      _stat('Today', naira(sum(today)), '${today.length} payment${today.length == 1 ? '' : 's'}', Icons.today_rounded),
-      _stat('This month', naira(sum(month)), 'Fees ${naira(fees(month))}', Icons.calendar_month_rounded),
-      _stat('Successful payments', '${rows.where(paid).length}', 'All time', Icons.check_circle_rounded),
-      _stat('Refunded', naira(refunded), 'All time', Icons.undo_rounded),
+      _stat('Today', _amt(sum(today), style: big),
+          Text('${today.length} payment${today.length == 1 ? '' : 's'}', style: small), Icons.today_rounded),
+      _stat('This month', _amt(sum(month), style: big),
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            const Text('Fees ', style: small),
+            _amt(fees(month), style: small),
+          ]),
+          Icons.calendar_month_rounded),
+      _stat('Successful payments', Text('${rows.where(paid).length}', style: big),
+          const Text('All time', style: small), Icons.check_circle_rounded),
+      _stat('Refunded', _amt(refunded, style: big), const Text('All time', style: small), Icons.undo_rounded),
     ];
 
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -550,12 +582,17 @@ class _OverviewPageState extends State<OverviewPage> {
           const Text('Merchant Wallet', style: TextStyle(color: Colors.white70, fontSize: 14)),
           const SizedBox(height: 6),
           // Managers cannot see the balance.
-          Text(widget.m.canSeeBalance ? sfz(widget.m.balance) : 'SFZ •••••',
+          SfzAmount(widget.m.balance,
+              hidden: !widget.m.canSeeBalance,
               style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w900)),
-          if (_rate > 0 && widget.m.canSeeBalance)
+          if (widget.m.canSeeBalance && widget.m.localCurrency.isNotEmpty && _localRate > 0)
+            Text('≈ ${money(widget.m.balance * _localRate, widget.m.localCurrency)}',
+                style: const TextStyle(color: Colors.white70, fontSize: 15))
+          else if (_rate > 0 && widget.m.canSeeBalance)
             Text('≈ ${naira(widget.m.balance * _rate)}', style: const TextStyle(color: Colors.white70, fontSize: 15)),
           if (!widget.m.canSeeBalance)
-            const Text('₦•••••', style: TextStyle(color: Colors.white70, fontSize: 15)),
+            Text(widget.m.localCurrency.isEmpty ? '₦•••••' : '${widget.m.localCurrency} •••••',
+                style: const TextStyle(color: Colors.white70, fontSize: 15)),
           const SizedBox(height: 12),
           Text(
             widget.m.canSeeBalance
@@ -566,6 +603,24 @@ class _OverviewPageState extends State<OverviewPage> {
         ]),
       ),
       const SizedBox(height: 18),
+      if (widget.m.localCurrency.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            const Text('Show totals in', style: TextStyle(color: soft, fontSize: 13)),
+            ChoiceChip(
+              avatar: const Icon(kSchatzIcon, size: 16),
+              label: const Text('Schatz'),
+              selected: _show == 'SFZ',
+              onSelected: (_) => setState(() => _show = 'SFZ'),
+            ),
+            ChoiceChip(
+              label: Text(widget.m.localCurrency),
+              selected: _show != 'SFZ',
+              onSelected: (_) => setState(() => _show = widget.m.localCurrency),
+            ),
+          ]),
+        ),
       wide
           ? Row(children: [for (final s in stats) Expanded(child: Padding(padding: const EdgeInsets.only(right: 12), child: s))])
           : Wrap(spacing: 12, runSpacing: 12, children: [
@@ -591,7 +646,7 @@ class _OverviewPageState extends State<OverviewPage> {
     ]);
   }
 
-  Widget _stat(String label, String value, String sub, IconData icon) => CardBox(
+  Widget _stat(String label, Widget value, Widget sub, IconData icon) => CardBox(
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
@@ -600,12 +655,8 @@ class _OverviewPageState extends State<OverviewPage> {
             Expanded(child: Text(label, style: const TextStyle(color: soft, fontSize: 13))),
           ]),
           const SizedBox(height: 8),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(value, style: const TextStyle(color: ink, fontSize: 21, fontWeight: FontWeight.w800)),
-          ),
-          Text(sub, style: const TextStyle(color: soft, fontSize: 12)),
+          FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: value),
+          sub,
         ]),
       );
 }
@@ -690,9 +741,12 @@ class PaymentDetails extends StatelessWidget {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             _kv(context, 'Amount', priceOf(r)),
             if ('${r['currency'] ?? 'NGN'}' != 'NGN') _kv(context, 'Naira value when created', naira(r['amount_ngn'] as num?)),
-            _kv(context, 'SchatzPay fee', naira(r['fee_ngn'] as num?)),
-            _kv(context, 'You received',
-                naira(((r['amount_ngn'] as num?) ?? 0) - ((r['fee_ngn'] as num?) ?? 0))),
+            if ((r['fee_sfz'] as num?) != null) ...[
+              _kv(context, 'SchatzPay fee', sfz(r['fee_sfz'] as num?)),
+              _kv(context, 'You received',
+                  sfz(((r['amount_sfz'] as num?) ?? 0) - ((r['fee_sfz'] as num?) ?? 0))),
+            ] else
+              _kv(context, 'SchatzPay fee (when paid)', 'Set in Schatz at payment'),
             if ((r['amount_sfz'] as num?) != null) _kv(context, 'Paid in Schatz', sfz(r['amount_sfz'] as num?)),
             if (((r['refunded_ngn'] as num?) ?? 0) > 0) _kv(context, 'Refunded', naira(r['refunded_ngn'] as num?)),
             _kv(context, 'Reference', '${r['reference']}', copyable: true),
@@ -1240,8 +1294,7 @@ class _DevelopersPageState extends State<DevelopersPage> {
           _code(context, '3. Always check the payment before giving value', 'GET $base/verify/ORDER-1001\nAuthorization: Bearer sk_live_…'),
           _code(context, 'Refund', 'POST $base/refund\n{ "reference": "ORDER-1001", "amount": 5000 }'),
           const SizedBox(height: 6),
-          const Text('Fees: under ₦10,000 → ₦40. ₦10,000 and above → ₦100. Paid by you, taken from each payment.',
-              style: TextStyle(color: soft)),
+          const FeesLine(),
         ]),
       ),
     ]);
@@ -1710,6 +1763,7 @@ class _AuditPageState extends State<AuditPage> {
 
 // ===================================================================
 // CONTACT SCHATZPAY (owner, Directors, Managers)
+// The SchatzPay assistant answers first; a person joins when needed.
 // ===================================================================
 class ContactSchatzPayPage extends StatefulWidget {
   const ContactSchatzPayPage({super.key, required this.m});
@@ -1721,10 +1775,12 @@ class ContactSchatzPayPage extends StatefulWidget {
 
 class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
   List<Map<String, dynamic>>? _msgs;
+  String? _status; // ai / waiting / answering / resolved
   final _text = TextEditingController();
   final _scroll = ScrollController();
   RealtimeChannel? _ch;
   bool _busy = false;
+  bool _typing = false;
 
   @override
   void initState() {
@@ -1736,6 +1792,12 @@ class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
             event: PostgresChangeEvent.insert,
             schema: 'public',
             table: 'merchant_admin_messages',
+            filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'merchant_id', value: widget.m.id),
+            callback: (_) => _load())
+        .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'merchant_admin_threads',
             filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'merchant_id', value: widget.m.id),
             callback: (_) => _load())
         .subscribe();
@@ -1756,14 +1818,18 @@ class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
           .select('sender, sender_name, body, created_at')
           .eq('merchant_id', widget.m.id)
           .order('created_at', ascending: true);
+      final t = await sb.from('merchant_admin_threads').select('status').eq('merchant_id', widget.m.id).maybeSingle();
       await sb.rpc('sp_inbox_mark_read', params: {'p_merchant': widget.m.id, 'p_as_admin': false});
       if (!mounted) return;
-      setState(() => _msgs = [for (final e in r as List) Map<String, dynamic>.from(e)]);
+      setState(() {
+        _msgs = [for (final e in r as List) Map<String, dynamic>.from(e)];
+        _status = t?['status'] as String?;
+      });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
       });
     } catch (e) {
-      if (mounted) setState(() => _msgs = []);
+      if (mounted) setState(() => _msgs ??= []);
     }
   }
 
@@ -1772,21 +1838,96 @@ class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
     if (t.isEmpty || _busy) return;
     setState(() => _busy = true);
     try {
-      await sb.rpc('sp_contact_admin', params: {'p_merchant': widget.m.id, 'p_body': t});
+      final r = await sb.rpc('sp_contact_admin', params: {'p_merchant': widget.m.id, 'p_body': t});
       _text.clear();
       await _load();
+      if (r is Map && r['status'] == 'ai') {
+        setState(() => _typing = true);
+        try {
+          await sb.functions.invoke('schatzpay/inbox/ai-reply', body: {'merchant_id': widget.m.id});
+        } catch (_) {}
+        if (mounted) setState(() => _typing = false);
+        await _load();
+      }
     } catch (e) {
       if (mounted) toast(context, errText(e), error: true);
     }
     if (mounted) setState(() => _busy = false);
   }
 
+  Future<void> _askHuman() async {
+    try {
+      await sb.rpc('sp_inbox_ask_human', params: {'p_merchant': widget.m.id});
+      await _load();
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+  }
+
+  Widget _bubble(Map<String, dynamic> m) {
+    final s = '${m['sender']}';
+    if (s == 'system') {
+      return Center(
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10), border: Border.all(color: line)),
+          child: Text('${m['body']}', textAlign: TextAlign.center, style: const TextStyle(color: soft, fontSize: 12.5)),
+        ),
+      );
+    }
+    final mine = s == 'merchant';
+    final who = s == 'ai' ? 'SchatzPay Assistant' : '${m['sender_name'] ?? ''}';
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+        decoration: BoxDecoration(
+          color: mine ? const Color(0xFFEDE4FC) : Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: line),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(
+                s == 'ai'
+                    ? Icons.smart_toy_outlined
+                    : s == 'admin'
+                        ? Icons.support_agent_rounded
+                        : Icons.person_rounded,
+                size: 15,
+                color: brand),
+            const SizedBox(width: 4),
+            Text(who, style: const TextStyle(color: brand, fontWeight: FontWeight.w800, fontSize: 12.5)),
+          ]),
+          SelectableText('${m['body']}', style: const TextStyle(color: ink, height: 1.35)),
+          Align(
+            alignment: Alignment.bottomRight,
+            child: Text(when(m['created_at']), style: const TextStyle(color: soft, fontSize: 11)),
+          ),
+        ]),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const PageTitle('Contact SchatzPay',
-            sub: 'Questions about payments, payouts, verification or your account. The SchatzPay team replies here.'),
+        Row(children: [
+          const Expanded(
+            child: PageTitle('Contact SchatzPay',
+                sub: 'Questions about payments, payouts, verification or your account. The assistant replies first and a person joins when needed.'),
+          ),
+          if (_status == 'ai')
+            OutlinedButton.icon(
+              onPressed: _askHuman,
+              icon: const Icon(Icons.support_agent_rounded, size: 18),
+              label: const Text('Talk to a person'),
+            ),
+        ]),
         SizedBox(
-          height: MediaQuery.sizeOf(context).height - 200,
+          height: (MediaQuery.sizeOf(context).height - 160).clamp(420.0, double.infinity),
           child: CardBox(
             padding: EdgeInsets.zero,
             child: Column(children: [
@@ -1798,32 +1939,14 @@ class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
                       : _msgs!.isEmpty
                           ? const Center(
                               child: Empty(Icons.support_agent_rounded, 'How can we help?',
-                                  'Send a message and the SchatzPay team will reply here.'))
+                                  'Send a message. The SchatzPay assistant replies at once, and a person joins when needed.'))
                           : ListView(controller: _scroll, padding: const EdgeInsets.all(16), children: [
-                              for (final m in _msgs!)
-                                Align(
-                                  alignment:
-                                      m['sender'] == 'merchant' ? Alignment.centerRight : Alignment.centerLeft,
-                                  child: Container(
-                                    constraints: const BoxConstraints(maxWidth: 560),
-                                    margin: const EdgeInsets.symmetric(vertical: 4),
-                                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-                                    decoration: BoxDecoration(
-                                      color: m['sender'] == 'merchant' ? const Color(0xFFEDE4FC) : Colors.white,
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(color: line),
-                                    ),
-                                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                      Text('${m['sender_name'] ?? ''}',
-                                          style: const TextStyle(color: brand, fontWeight: FontWeight.w800, fontSize: 12.5)),
-                                      SelectableText('${m['body']}', style: const TextStyle(color: ink, height: 1.35)),
-                                      Align(
-                                        alignment: Alignment.bottomRight,
-                                        child: Text(when(m['created_at']),
-                                            style: const TextStyle(color: soft, fontSize: 11)),
-                                      ),
-                                    ]),
-                                  ),
+                              for (final m in _msgs!) _bubble(m),
+                              if (_typing)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 6),
+                                  child: Text('SchatzPay Assistant is typing…',
+                                      style: TextStyle(color: soft, fontStyle: FontStyle.italic)),
                                 ),
                             ]),
                 ),
@@ -1852,4 +1975,48 @@ class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
           ),
         ),
       ]);
+}
+
+
+/// Current SchatzPay fees, in Schatz.
+class FeesLine extends StatefulWidget {
+  const FeesLine({super.key});
+
+  @override
+  State<FeesLine> createState() => _FeesLineState();
+}
+
+class _FeesLineState extends State<FeesLine> {
+  Map<String, dynamic>? _s;
+
+  @override
+  void initState() {
+    super.initState();
+    sb
+        .from('schatzpay_settings')
+        .select('fee_threshold_sfz, fee_below_sfz, fee_above_sfz')
+        .eq('id', 1)
+        .maybeSingle()
+        .then((r) {
+      if (mounted) setState(() => _s = r);
+    }).catchError((_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = _s;
+    if (s == null) return const SizedBox.shrink();
+    const st = TextStyle(color: soft);
+    return Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 4, runSpacing: 4, children: [
+      const Text('Fees: under', style: st),
+      SfzAmount(s['fee_threshold_sfz'] as num?, style: st),
+      const Text('→', style: st),
+      SfzAmount(s['fee_below_sfz'] as num?, style: st),
+      const Text('.', style: st),
+      SfzAmount(s['fee_threshold_sfz'] as num?, style: st),
+      const Text('and above →', style: st),
+      SfzAmount(s['fee_above_sfz'] as num?, style: st),
+      const Text('. Paid by you, taken from each payment.', style: st),
+    ]);
+  }
 }

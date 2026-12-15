@@ -38,6 +38,10 @@ class Merchant {
   bool get verified => row['verified'] == true;
   num get balance => (row['balance_sfz'] as num?) ?? 0;
 
+  /// Country the business registered in, and its currency.
+  String get country => '${row['country_of_registration'] ?? ''}';
+  String get localCurrency => currencyOfCountry(country);
+
   /// The real owner (only they can move money out directly).
   bool get isOwner => roles.contains('owner');
 
@@ -249,6 +253,25 @@ class Repo {
       _edge('dashboard/test-webhook', {'merchant_id': merchantId});
 
   /// NGN for 1 SFZ (live rate), or 0 if unknown.
+  /// Units of [cur] for 1 SFZ (1 EUR = 100 SFZ). 0 if unavailable.
+  static final Map<String, double> _perSfz = {};
+  static Future<double> perSfz(String cur) async {
+    cur = cur.toUpperCase();
+    if (cur == 'SFZ') return 1;
+    if (_perSfz[cur] != null) return _perSfz[cur]!;
+    try {
+      final r = await http.get(
+        Uri.parse('$supabaseUrl/functions/v1/fx-rate?from=EUR&to=$cur'),
+        headers: {'apikey': supabaseAnonKey, 'Authorization': 'Bearer $supabaseAnonKey'},
+      );
+      final d = jsonDecode(r.body);
+      final rate = (d is Map ? d['rate'] : null);
+      final v = rate is num ? rate.toDouble() : double.tryParse('$rate') ?? 0;
+      if (v > 0) return _perSfz[cur] = v / 100;
+    } catch (_) {}
+    return 0;
+  }
+
   static Future<double> ngnPerSfz() async {
     try {
       final r = await http.get(
@@ -282,4 +305,21 @@ String money(num? v, String? currency) {
 /// A payment's price as the merchant set it.
 String priceOf(Map r) => money((r['amount'] as num?) ?? (r['amount_ngn'] as num?), '${r['currency'] ?? 'NGN'}');
 
-const currencies = ['NGN', 'EUR', 'USD', 'GBP', 'GHS', 'KES', 'ZAR', 'CAD', 'AUD'];
+const currencies = ['NGN', 'EUR', 'USD', 'GBP', 'GHS', 'KES', 'ZAR', 'CAD', 'AUD', 'UGX', 'TZS', 'RWF', 'XAF', 'XOF', 'EGP', 'AED', 'INR'];
+
+
+/// Main currency for a country name (as picked during verification).
+String currencyOfCountry(String country) {
+  const map = {
+    'nigeria': 'NGN', 'ghana': 'GHS', 'kenya': 'KES', 'south africa': 'ZAR', 'united kingdom': 'GBP',
+    'united states': 'USD', 'united states of america': 'USD', 'usa': 'USD', 'canada': 'CAD',
+    'australia': 'AUD', 'germany': 'EUR', 'france': 'EUR', 'netherlands': 'EUR', 'ireland': 'EUR',
+    'italy': 'EUR', 'spain': 'EUR', 'belgium': 'EUR', 'austria': 'EUR', 'portugal': 'EUR',
+    'finland': 'EUR', 'greece': 'EUR', 'uganda': 'UGX', 'tanzania': 'TZS', 'rwanda': 'RWF',
+    'cameroon': 'XAF', 'senegal': 'XOF', 'ivory coast': 'XOF', "côte d'ivoire": 'XOF', 'benin': 'XOF',
+    'togo': 'XOF', 'egypt': 'EGP', 'morocco': 'MAD', 'india': 'INR', 'china': 'CNY', 'japan': 'JPY',
+    'united arab emirates': 'AED', 'saudi arabia': 'SAR', 'switzerland': 'CHF', 'sweden': 'SEK',
+    'norway': 'NOK', 'denmark': 'DKK', 'poland': 'PLN', 'brazil': 'BRL', 'mexico': 'MXN',
+  };
+  return map[country.trim().toLowerCase()] ?? '';
+}

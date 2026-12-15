@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:web/web.dart' as web;
 
 import 'config.dart';
+import 'logo.dart';
 import 'data.dart';
 import 'kyc.dart';
 import 'support.dart';
@@ -193,7 +194,14 @@ class _BusinessFormState extends State<BusinessForm> {
           _f('website', 'Website', icon: Icons.language_rounded, hint: 'https://'),
           _f('address', 'Business address', icon: Icons.location_on_rounded),
           _f('description', 'What do you sell?', icon: Icons.notes_rounded, lines: 3),
-          _f('logo', 'Logo link (optional)', icon: Icons.image_rounded, hint: 'https://…/logo.png'),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: LogoField(
+              controller: _c['logo']!,
+              folder: '${widget.initial?['id'] ?? 'u-$myId'}',
+              name: _c['name']?.text ?? '',
+            ),
+          ),
           if (_error != null) ...[
             Text(_error!, style: const TextStyle(color: red)),
             const SizedBox(height: 10),
@@ -364,6 +372,8 @@ class _ShellState extends State<Shell> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Row(children: [
+                  MerchantLogo(url: '${_m.row['logo_url'] ?? ''}', name: _m.name, size: 30),
+                  const SizedBox(width: 8),
                   Flexible(
                     child: Text(_m.name,
                         overflow: TextOverflow.ellipsis,
@@ -456,7 +466,7 @@ class _ShellState extends State<Shell> {
     ]);
     if (wide) {
       return Scaffold(
-        body: Row(children: [_nav(), const VerticalDivider(width: 1, color: line), Expanded(child: body)]),
+        body: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [_nav(), const VerticalDivider(width: 1, color: line), Expanded(child: body)]),
       );
     }
     return Scaffold(

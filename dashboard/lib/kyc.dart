@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:web/web.dart' as web;
 
 import 'data.dart';
+import 'logo.dart';
 import 'ui.dart';
 
 // ===================================================================
@@ -360,7 +361,11 @@ class _KycWizardState extends State<KycWizard> {
         _text('address', 'Business address', icon: Icons.location_on_rounded),
       ),
       _gap(),
-      _text('logo_url', 'Logo link (optional)', icon: Icons.image_rounded, hint: 'https://…/logo.png'),
+      LogoField(
+        controller: _c['logo_url']!,
+        folder: widget.merchant?.id ?? 'u-$myId',
+        name: _c['business_name']?.text ?? '',
+      ),
     ]);
   }
 

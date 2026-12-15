@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -270,6 +271,14 @@ class Repo {
       if (v > 0) return _perSfz[cur] = v / 100;
     } catch (_) {}
     return 0;
+  }
+
+  /// Uploads a logo (PNG/JPG/JPEG) and returns its public address.
+  static Future<String> uploadLogo(String folder, Uint8List bytes, String ext) async {
+    final path = '$folder/logo-${DateTime.now().millisecondsSinceEpoch}.$ext';
+    await sb.storage.from('merchant-logos').uploadBinary(path, bytes,
+        fileOptions: FileOptions(contentType: ext == 'png' ? 'image/png' : 'image/jpeg', upsert: true));
+    return sb.storage.from('merchant-logos').getPublicUrl(path);
   }
 
   static Future<double> ngnPerSfz() async {

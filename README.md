@@ -2,11 +2,13 @@
 
 Payment gateway for SchatzWallet. Same Supabase backend as SchatzApp.
 
-| Folder | Site | Test link |
+| App | Repository | Site |
 |---|---|---|
-| `checkout/` | checkout.schatzpay.com | https://thetechguydev.github.io/schatzpay/checkout/?p=demo |
-| `dashboard/` | dashboard.schatzpay.com | https://thetechguydev.github.io/schatzpay/dashboard/ |
-| `admin/` | later | |
+| Merchant dashboard | this repo, `dashboard/` | https://merchant.schatzpay.com |
+| Checkout | TheTechGuyDev/schatzpay-checkout | https://checkout.schatzpay.com |
+| SchatzPay Admin | TheTechGuyDev/schatzpay-admin | https://adminrolecontrol.schatzpay.com |
+
+Old `thetechguydev.github.io/schatzpay/...` links forward to the new addresses.
 
 Backend (in the SchatzApp repo): `docs/sql/043_schatzpay.sql` and the `schatzpay` edge function.
 

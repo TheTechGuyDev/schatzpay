@@ -1,4 +1,4 @@
-name: Deploy SchatzPay (GitHub Pages test site)
+name: Deploy SchatzPay merchant dashboard
 
 on:
   workflow_dispatch:
@@ -24,34 +24,37 @@ jobs:
           channel: stable
           flutter-version: 3.50.1
           cache: true
-      - name: Build checkout
-        working-directory: checkout
-        run: |
-          flutter pub get
-          flutter build web --release --no-web-resources-cdn --base-href /${{ github.event.repository.name }}/checkout/
+      # Merchant dashboard at the site root (merchant.schatzpay.com).
+      # Checkout and Admin now live in their own repositories:
+      #   schatzpay-checkout -> checkout.schatzpay.com
+      #   schatzpay-admin    -> adminrolecontrol.schatzpay.com
       - name: Build dashboard
-        if: hashFiles('dashboard/pubspec.yaml') != ''
         working-directory: dashboard
         run: |
           flutter pub get
-          flutter build web --release --no-web-resources-cdn --base-href /${{ github.event.repository.name }}/dashboard/
-      - name: Build admin
-        if: hashFiles('admin/pubspec.yaml') != ''
-        working-directory: admin
-        run: |
-          flutter pub get
-          flutter build web --release --no-web-resources-cdn --base-href /${{ github.event.repository.name }}/admin/
+          flutter build web --release --no-web-resources-cdn --base-href /
       - name: Assemble site
         run: |
           mkdir -p site
-          cp -r checkout/build/web site/checkout
-          cp site/checkout/index.html site/checkout/404.html
-          if [ -d dashboard/build/web ]; then cp -r dashboard/build/web site/dashboard; cp site/dashboard/index.html site/dashboard/404.html; fi
-          if [ -d admin/build/web ]; then cp -r admin/build/web site/admin; cp site/admin/index.html site/admin/404.html; fi
-          cat > site/index.html <<'HTML'
+          cp -r dashboard/build/web/. site/
+          cp site/index.html site/404.html
+          echo "merchant.schatzpay.com" > site/CNAME
+          # Old links keep working: forward them to the new addresses.
+          mkdir -p site/dashboard site/checkout site/admin
+          cat > site/dashboard/index.html <<'HTML'
           <!doctype html><meta charset="utf-8"><title>SchatzPay</title>
-          <meta http-equiv="refresh" content="0; url=checkout/?p=demo">
-          <a href="checkout/?p=demo">SchatzPay checkout</a>
+          <script>location.replace('https://merchant.schatzpay.com/' + location.search + location.hash);</script>
+          <a href="https://merchant.schatzpay.com/">Open the SchatzPay dashboard</a>
+          HTML
+          cat > site/checkout/index.html <<'HTML'
+          <!doctype html><meta charset="utf-8"><title>SchatzPay</title>
+          <script>location.replace('https://checkout.schatzpay.com/' + location.search + location.hash);</script>
+          <a href="https://checkout.schatzpay.com/">Open SchatzPay checkout</a>
+          HTML
+          cat > site/admin/index.html <<'HTML'
+          <!doctype html><meta charset="utf-8"><title>SchatzPay</title>
+          <script>location.replace('https://adminrolecontrol.schatzpay.com/' + location.hash);</script>
+          <a href="https://adminrolecontrol.schatzpay.com/">Open SchatzPay Admin</a>
           HTML
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

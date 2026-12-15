@@ -32,7 +32,7 @@ class SupportRepo {
   static Future<List<Map<String, dynamic>>> messages(String caseId) async {
     final r = await sb
         .from('support_messages')
-        .select('id, sender, agent_id, agent_name, body, created_at, file_path, file_name, file_mime')
+        .select('id, sender, agent_id, agent_name, body, created_at, file_path, file_name, file_mime, file_blocked')
         .eq('case_id', caseId)
         .order('created_at', ascending: true);
     return [for (final e in r as List) Map<String, dynamic>.from(e)];
@@ -472,12 +472,13 @@ class _CaseViewState extends State<CaseView> {
     await _do(() async {
       await sb.storage.from('support-files').uploadBinary(path, bytes,
           fileOptions: FileOptions(contentType: mime));
-      await sb.rpc('sp_support_send_file', params: {
-        'p_case': _id,
-        'p_path': path,
-        'p_name': f.name,
-        'p_mime': mime,
-        'p_size': bytes.length,
+      // Photos are checked for nudity before they are delivered.
+      await sb.functions.invoke('schatzpay/support/send-file', body: {
+        'case_id': _id,
+        'path': path,
+        'name': f.name,
+        'mime': mime,
+        'size': bytes.length,
       });
     }, '');
   }
@@ -535,7 +536,16 @@ class _CaseViewState extends State<CaseView> {
             Text(who, style: TextStyle(color: customer ? ink : brand, fontWeight: FontWeight.w800, fontSize: 13)),
           ]),
           const SizedBox(height: 3),
-          if ('${m['file_path'] ?? ''}'.isNotEmpty)
+          if ('${m['file_blocked'] ?? ''}'.isNotEmpty)
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.block_rounded, size: 18, color: red),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text('${m['file_blocked']}',
+                    style: const TextStyle(color: ink, fontSize: 14.5, fontStyle: FontStyle.italic)),
+              ),
+            ])
+          else if ('${m['file_path'] ?? ''}'.isNotEmpty)
             InkWell(
               onTap: () => _openFile(m),
               child: Row(mainAxisSize: MainAxisSize.min, children: [

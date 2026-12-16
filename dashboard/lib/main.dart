@@ -46,6 +46,7 @@ class _GateState extends State<Gate> {
   List<Merchant> _merchants = [];
   Merchant? _current;
   bool _hasPlan = false; // may register a new business
+  bool _creating = false; // registering another business
   StreamSubscription? _authSub;
 
   @override
@@ -76,9 +77,11 @@ class _GateState extends State<Gate> {
     setState(() => _loading = true);
     _error = null;
     try {
+      final keep = _current?.id;
       _merchants = await Repo.myMerchants();
-      // Several businesses: let the user choose which one to open.
-      _current = _merchants.length == 1 ? _merchants.first : null;
+      // Keep the open business; with several, let the user choose.
+      _current = _merchants.where((x) => x.id == keep).firstOrNull ??
+          (_merchants.length == 1 ? _merchants.first : null);
       _hasPlan = _merchants.isEmpty ? await Repo.hasMerchantPlan() : false;
     } catch (e) {
       _merchants = [];
@@ -126,10 +129,22 @@ class _GateState extends State<Gate> {
         ),
       );
     }
+    if (_creating) {
+      return OnboardingPage(
+        onDone: () {
+          _creating = false;
+          _current = null;
+          _load();
+        },
+        onSignOut: _signOut,
+        onCancel: () => setState(() => _creating = false),
+      );
+    }
     if (_current == null && _merchants.length > 1) {
       return MerchantPicker(
         merchants: _merchants,
         onPick: (m) => setState(() => _current = m),
+        onCreate: canCreateBusiness(_merchants) ? () => setState(() => _creating = true) : null,
         onSignOut: _signOut,
       );
     }
@@ -140,6 +155,7 @@ class _GateState extends State<Gate> {
       merchant: _current!,
       merchants: _merchants,
       onSwitch: (m) => setState(() => _current = m),
+      onCreate: canCreateBusiness(_merchants) ? () => setState(() => _creating = true) : null,
       onSignOut: _signOut,
     );
   }
@@ -183,9 +199,16 @@ class NoAccessPage extends StatelessWidget {
 
 /// The user works for several businesses: choose one.
 class MerchantPicker extends StatelessWidget {
-  const MerchantPicker({super.key, required this.merchants, required this.onPick, required this.onSignOut});
+  const MerchantPicker({
+    super.key,
+    required this.merchants,
+    required this.onPick,
+    required this.onSignOut,
+    this.onCreate,
+  });
   final List<Merchant> merchants;
   final ValueChanged<Merchant> onPick;
+  final VoidCallback? onCreate;
   final Future<void> Function() onSignOut;
 
   @override
@@ -205,7 +228,7 @@ class MerchantPicker extends StatelessWidget {
                 const Text('You are on more than one SchatzPay team.',
                     textAlign: TextAlign.center, style: TextStyle(color: soft)),
                 const SizedBox(height: 18),
-                for (final m in merchants)
+                for (final m in merchants.where((x) => x.status == 'approved'))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: InkWell(
@@ -240,6 +263,22 @@ class MerchantPicker extends StatelessWidget {
                         ]),
                       ),
                     ),
+                  ),
+                // Businesses still being set up are not in the switch list,
+                // but their owner can carry on with the setup.
+                for (final m in merchants.where((x) => x.status != 'approved' && x.isOwner))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: OutlinedButton.icon(
+                      onPressed: () => onPick(m),
+                      icon: const Icon(Icons.hourglass_top_rounded, size: 18),
+                      label: Text('Continue setting up ${m.name}'),
+                    ),
+                  ),
+                if (onCreate != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4, bottom: 6),
+                    child: PrimaryButton('Create a new business', onCreate!, icon: Icons.add_business_rounded),
                   ),
                 TextButton(onPressed: onSignOut, child: const Text('Sign out')),
               ]),

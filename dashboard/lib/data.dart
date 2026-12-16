@@ -73,6 +73,27 @@ class Merchant {
   };
 }
 
+/// Content type for an uploaded file, from its extension.
+String mimeOf(String? extension) => switch ((extension ?? '').toLowerCase()) {
+      'jpg' || 'jpeg' => 'image/jpeg',
+      'png' => 'image/png',
+      'webp' => 'image/webp',
+      'gif' => 'image/gif',
+      'pdf' => 'application/pdf',
+      'doc' => 'application/msword',
+      'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'xls' => 'application/vnd.ms-excel',
+      'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'txt' => 'text/plain',
+      'zip' => 'application/zip',
+      _ => 'application/octet-stream',
+    };
+
+/// Up to 6 businesses can be owned by one SchatzApp account.
+const maxOwnedBusinesses = 6;
+bool canCreateBusiness(List<Merchant> all) =>
+    all.where((m) => m.isOwner).length < maxOwnedBusinesses;
+
 List<String> _rolesOf(Map r) {
   final list = r['roles'];
   if (list is List && list.isNotEmpty) return [for (final x in list) '$x'];
@@ -139,6 +160,16 @@ class Repo {
       'p_logo_url': f['logo'],
     });
     return '$id';
+  }
+
+  /// Unread replies from SchatzPay (Contact SchatzPay badge).
+  static Future<int> inboxUnread(String merchantId) async {
+    try {
+      final r = await sb.rpc('sp_inbox_unread', params: {'p_merchant': merchantId});
+      return (r as num?)?.toInt() ?? 0;
+    } catch (_) {
+      return 0;
+    }
   }
 
   static Future<void> update(String merchantId, Map<String, String?> f) => sb.rpc('sp_update_merchant', params: {

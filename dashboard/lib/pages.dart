@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:web/web.dart' as web;
@@ -19,9 +20,10 @@ import 'ui.dart';
 // ONBOARDING (no merchant yet)
 // ===================================================================
 class OnboardingPage extends StatefulWidget {
-  const OnboardingPage({super.key, required this.onDone, required this.onSignOut});
+  const OnboardingPage({super.key, required this.onDone, required this.onSignOut, this.onCancel});
   final VoidCallback onDone;
   final VoidCallback onSignOut;
+  final VoidCallback? onCancel; // set when adding another business
 
   @override
   State<OnboardingPage> createState() => _OnboardingPageState();
@@ -43,6 +45,14 @@ class _OnboardingPageState extends State<OnboardingPage> {
         appBar: AppBar(
           backgroundColor: Colors.white,
           title: const BrandMark(size: 30),
+          automaticallyImplyLeading: false,
+          leading: widget.onCancel == null
+              ? null
+              : IconButton(
+                  tooltip: 'Back to my businesses',
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  onPressed: widget.onCancel,
+                ),
           actions: [
             TextButton.icon(
               onPressed: widget.onSignOut,
@@ -221,11 +231,13 @@ class Shell extends StatefulWidget {
     required this.merchants,
     required this.onSwitch,
     required this.onSignOut,
+    this.onCreate,
   });
   final Merchant merchant;
   final List<Merchant> merchants;
   final ValueChanged<Merchant> onSwitch;
   final VoidCallback onSignOut;
+  final VoidCallback? onCreate; // null when the 6-business limit is reached
 
   @override
   State<Shell> createState() => _ShellState();
@@ -264,6 +276,81 @@ class _ShellState extends State<Shell> {
 
   SupportAlerts? _alerts;
   Timer? _beat;
+  int _inboxUnread = 0; // Contact SchatzPay badge
+  Timer? _inboxPoll;
+  RealtimeChannel? _inboxCh;
+
+  Future<void> _refreshInbox() async {
+    if (!_m.isBoss) return;
+    final n = await Repo.inboxUnread(_m.id);
+    if (mounted && n != _inboxUnread) setState(() => _inboxUnread = n);
+  }
+
+  /// Switch business: verified (approved) businesses only. Owners can carry
+  /// on setting up a pending one, or create a new one (up to 6).
+  Future<void> _switcher() async {
+    final ok = widget.merchants.where((x) => x.status == 'approved').toList();
+    final setup = widget.merchants.where((x) => x.status != 'approved' && x.isOwner && x.id != _m.id).toList();
+    final pick = await showDialog<Object>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Switch business'),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (ok.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 10),
+                  child: Text('No verified businesses yet.', style: TextStyle(color: soft)),
+                ),
+              for (final x in ok)
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  selected: x.id == _m.id,
+                  selectedTileColor: tint,
+                  leading: MerchantLogo(url: '${x.row['logo_url'] ?? ''}', name: x.name, size: 36),
+                  title: Row(children: [
+                    Flexible(child: Text(x.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700))),
+                    if (x.verified)
+                      const Padding(
+                        padding: EdgeInsets.only(left: 4),
+                        child: Icon(Icons.verified_rounded, color: Color(0xFF1D9BF0), size: 16),
+                      ),
+                  ]),
+                  subtitle: Text(x.roleLabel),
+                  trailing: x.id == _m.id ? const Icon(Icons.check_rounded, color: brand) : null,
+                  onTap: () => Navigator.pop(c, x),
+                ),
+              for (final x in setup)
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  leading: const Icon(Icons.hourglass_top_rounded, color: soft),
+                  title: Text('Continue setting up ${x.name}'),
+                  subtitle: const Text('Not verified yet, so it is not in the switch list'),
+                  onTap: () => Navigator.pop(c, x),
+                ),
+              const Divider(),
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                enabled: widget.onCreate != null,
+                leading: const Icon(Icons.add_business_rounded, color: brand),
+                title: const Text('Create a new business', style: TextStyle(color: brand, fontWeight: FontWeight.w700)),
+                subtitle: Text(widget.onCreate != null
+                    ? 'A new merchant account (up to $maxOwnedBusinesses)'
+                    : 'You already have $maxOwnedBusinesses businesses'),
+                onTap: () => Navigator.pop(c, 'create'),
+              ),
+            ]),
+          ),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close'))],
+      ),
+    );
+    if (pick is Merchant && pick.id != _m.id) widget.onSwitch(pick);
+    if (pick == 'create') widget.onCreate?.call();
+  }
 
   /// Tells the server this member is on the dashboard (for the audit log:
   /// away for 20+ minutes is logged as "Out").
@@ -282,6 +369,20 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     if (_m.canSupport) _alerts = SupportAlerts(_m)..addListener(_alertsChanged);
+    if (_m.isBoss) {
+      _refreshInbox();
+      _inboxPoll = Timer.periodic(const Duration(seconds: 30), (_) => _refreshInbox());
+      _inboxCh = sb
+          .channel('inbox-badge-${_m.id}')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'merchant_admin_messages',
+            filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'merchant_id', value: _m.id),
+            callback: (_) => _refreshInbox(),
+          )
+          .subscribe();
+    }
     _heartbeat();
     _beat = Timer.periodic(const Duration(seconds: 60), (_) => _heartbeat());
     try {
@@ -329,6 +430,8 @@ class _ShellState extends State<Shell> {
     _alerts?.removeListener(_alertsChanged);
     _alerts?.dispose();
     _beat?.cancel();
+    _inboxPoll?.cancel();
+    _inboxCh?.unsubscribe();
     super.dispose();
   }
 
@@ -343,7 +446,7 @@ class _ShellState extends State<Shell> {
           5 => TeamPage(m: _m),
           6 => SettingsPage(m: _m, onSaved: _changed),
           8 => AuditPage(m: _m),
-          9 => ContactSchatzPayPage(m: _m),
+          9 => ContactSchatzPayPage(m: _m, onRead: () => setState(() => _inboxUnread = 0)),
           _ => CustomerSupportPage(m: _m, alerts: _alerts, onSettingsSaved: _changed),
         },
       );
@@ -354,21 +457,6 @@ class _ShellState extends State<Shell> {
         child: SafeArea(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const Padding(padding: EdgeInsets.fromLTRB(20, 22, 20, 18), child: BrandMark(size: 32)),
-            if (widget.merchants.length > 1)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: DropdownButtonFormField<String>(
-                  initialValue: _m.id,
-                  isExpanded: true,
-                  items: [
-                    for (final x in widget.merchants)
-                      DropdownMenuItem(value: x.id, child: Text(x.name, overflow: TextOverflow.ellipsis)),
-                  ],
-                  onChanged: (id) => widget.onSwitch(widget.merchants.firstWhere((x) => x.id == id)),
-                  decoration: field('Business'),
-                ),
-              )
-            else
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Row(children: [
@@ -386,10 +474,31 @@ class _ShellState extends State<Shell> {
                 ]),
               ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 6, 20, 16),
-              child: Text('Role: ${_m.roleLabel}',
-                  style: const TextStyle(color: soft, fontSize: 12.5)),
+              padding: const EdgeInsets.fromLTRB(20, 6, 12, 12),
+              child: Row(children: [
+                Expanded(
+                  child: Text('Role: ${_m.roleLabel}',
+                      style: const TextStyle(color: soft, fontSize: 12.5)),
+                ),
+              ]),
             ),
+            if (widget.merchants.length > 1 || widget.onCreate != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    if (drawer) Navigator.pop(context);
+                    _switcher();
+                  },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: brand,
+                    side: const BorderSide(color: line),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                  label: const Text('Switch business'),
+                ),
+              ),
             for (final i in _order)
               if (_items[i].$3)
                 Padding(
@@ -402,14 +511,15 @@ class _ShellState extends State<Shell> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     leading: Icon(_items[i].$1),
                     title: Text(_items[i].$2, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
-                    trailing: i == 7 && (_alerts?.count ?? 0) > 0
-                        ? Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                            decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(12)),
-                            child: Text('${_alerts!.count}',
-                                style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800)),
-                          )
-                        : null,
+                    trailing: switch (i == 7 ? (_alerts?.count ?? 0) : i == 9 ? _inboxUnread : 0) {
+                      0 => null,
+                      final n => Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(12)),
+                          child: Text('$n',
+                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800)),
+                        ),
+                    },
                     onTap: () {
                       setState(() => _page = i);
                       if (drawer) Navigator.pop(context);
@@ -1777,8 +1887,9 @@ class _AuditPageState extends State<AuditPage> {
 // The SchatzPay assistant answers first; a person joins when needed.
 // ===================================================================
 class ContactSchatzPayPage extends StatefulWidget {
-  const ContactSchatzPayPage({super.key, required this.m});
+  const ContactSchatzPayPage({super.key, required this.m, this.onRead});
   final Merchant m;
+  final VoidCallback? onRead; // clears the menu badge
 
   @override
   State<ContactSchatzPayPage> createState() => _ContactSchatzPayPageState();
@@ -1826,11 +1937,12 @@ class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
     try {
       final r = await sb
           .from('merchant_admin_messages')
-          .select('sender, sender_name, body, created_at')
+          .select('sender, sender_name, body, created_at, file_path, file_name, file_mime')
           .eq('merchant_id', widget.m.id)
           .order('created_at', ascending: true);
       final t = await sb.from('merchant_admin_threads').select('status').eq('merchant_id', widget.m.id).maybeSingle();
       await sb.rpc('sp_inbox_mark_read', params: {'p_merchant': widget.m.id, 'p_as_admin': false});
+      widget.onRead?.call();
       if (!mounted) return;
       setState(() {
         _msgs = [for (final e in r as List) Map<String, dynamic>.from(e)];
@@ -1864,6 +1976,48 @@ class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
       if (mounted) toast(context, errText(e), error: true);
     }
     if (mounted) setState(() => _busy = false);
+  }
+
+  /// Photo or document, once a member of the SchatzPay team has joined.
+  Future<void> _attach() async {
+    if (_busy || _status != 'answering') return;
+    final files = await FilePicker.pickFiles();
+    if (files.isEmpty) return;
+    final f = files.first;
+    final bytes = await f.readAsBytes();
+    if (bytes.length > 10 * 1024 * 1024) {
+      if (mounted) toast(context, 'File is too large (max 10 MB)', error: true);
+      return;
+    }
+    final mime = mimeOf(f.extension);
+    final safe = f.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final path = '${widget.m.id}/${DateTime.now().millisecondsSinceEpoch}_$safe';
+    setState(() => _busy = true);
+    try {
+      await sb.storage.from('merchant-inbox-files').uploadBinary(path, bytes,
+          fileOptions: FileOptions(contentType: mime));
+      await sb.rpc('sp_inbox_send_file', params: {
+        'p_merchant': widget.m.id,
+        'p_path': path,
+        'p_name': f.name,
+        'p_mime': mime,
+        'p_size': bytes.length,
+        'p_as_admin': false,
+      });
+      await _load();
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _openFile(Map<String, dynamic> m) async {
+    try {
+      final url = await sb.storage.from('merchant-inbox-files').createSignedUrl('${m['file_path']}', 600);
+      web.window.open(url, '_blank');
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
   }
 
   Future<void> _askHuman() async {
@@ -1913,7 +2067,21 @@ class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
             const SizedBox(width: 4),
             Text(who, style: const TextStyle(color: brand, fontWeight: FontWeight.w800, fontSize: 12.5)),
           ]),
-          SelectableText('${m['body']}', style: const TextStyle(color: ink, height: 1.35)),
+          if ('${m['file_path'] ?? ''}'.isNotEmpty)
+            InkWell(
+              onTap: () => _openFile(m),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon('${m['file_mime']}'.startsWith('image/') ? Icons.image_outlined : Icons.insert_drive_file_outlined,
+                    color: brand, size: 20),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text('${m['file_name'] ?? 'File'}',
+                      style: const TextStyle(color: ink, decoration: TextDecoration.underline)),
+                ),
+              ]),
+            )
+          else
+            SelectableText('${m['body']}', style: const TextStyle(color: ink, height: 1.35)),
           Align(
             alignment: Alignment.bottomRight,
             child: Text(when(m['created_at']), style: const TextStyle(color: soft, fontSize: 11)),
@@ -1965,6 +2133,16 @@ class _ContactSchatzPayPageState extends State<ContactSchatzPayPage> {
               Padding(
                 padding: const EdgeInsets.all(12),
                 child: Row(children: [
+                  // Attach: only once a member of the SchatzPay team has joined.
+                  if (_status == 'answering')
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: IconButton(
+                        tooltip: 'Send a photo or file',
+                        onPressed: _busy ? null : _attach,
+                        icon: const Icon(Icons.attach_file_rounded, color: brand),
+                      ),
+                    ),
                   Expanded(
                     child: TextField(
                       controller: _text,

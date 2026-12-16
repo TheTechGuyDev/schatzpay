@@ -701,10 +701,10 @@ class PaymentRow extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(payer.isEmpty ? '${r['reference']}' : payer,
+              Text(payer.isEmpty ? spRef(r) : payer,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: ink, fontWeight: FontWeight.w700)),
-              Text('${r['reference']} · ${when(r['paid_at'] ?? r['created_at'])}',
+              Text('${spRef(r)} · ${when(r['paid_at'] ?? r['created_at'])}',
                   overflow: TextOverflow.ellipsis, style: const TextStyle(color: soft, fontSize: 12.5)),
             ]),
           ),
@@ -759,7 +759,8 @@ class PaymentDetails extends StatelessWidget {
               _kv(context, 'SchatzPay fee (when paid)', 'Set in Schatz at payment'),
             if ((r['amount_sfz'] as num?) != null) _kv(context, 'Paid in Schatz', sfz(r['amount_sfz'] as num?)),
             if (((r['refunded_ngn'] as num?) ?? 0) > 0) _kv(context, 'Refunded', naira(r['refunded_ngn'] as num?)),
-            _kv(context, 'Reference', '${r['reference']}', copyable: true),
+            _kv(context, 'Reference', spRef(r), copyable: true),
+            if (orderRef(r) != null) _kv(context, 'Order reference', orderRef(r)!, copyable: true),
             _kv(context, 'Customer', '${r['payer_name'] ?? '-'}'),
             _kv(context, 'SchatzWallet', '${r['payer_account'] ?? '-'}', copyable: true),
             _kv(context, 'Paid with', r['method'] == 'app' ? 'SchatzApp' : r['method'] == 'web' ? 'Web checkout' : '-'),
@@ -787,7 +788,7 @@ class PaymentDetails extends StatelessWidget {
                   ok: 'Block', danger: true);
               if (!ok || !context.mounted) return;
               try {
-                await Repo.block(m.id, '${r['payer_account']}', 'Blocked from payment ${r['reference']}');
+                await Repo.block(m.id, '${r['payer_account']}', 'Blocked from payment ${spRef(r)}');
                 if (context.mounted) {
                   Navigator.pop(context);
                   toast(context, 'Customer blocked');
@@ -915,7 +916,7 @@ class _PaymentsPageState extends State<PaymentsPage> {
         if (_status != 'refunded' && r['status'] != _status) return false;
       }
       if (q.isEmpty) return true;
-      return '${r['reference']} ${r['payer_name']} ${r['payer_account']} ${r['description']}'.toLowerCase().contains(q);
+      return '${r['sp_reference']} ${r['reference']} ${r['payer_name']} ${r['payer_account']} ${r['description']}'.toLowerCase().contains(q);
     }).toList();
 
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1005,7 +1006,7 @@ class _RefundsPageState extends State<RefundsPage> {
                           leading: const CircleAvatar(backgroundColor: tint, child: Icon(Icons.undo_rounded, color: brand)),
                           title: Text(priceOf(r), style: const TextStyle(fontWeight: FontWeight.w800)),
                           subtitle: Text(
-                              'Payment ${(r['sp_payments'] as Map?)?['reference'] ?? ''} · ${when(r['created_at'])}'
+                              'Payment ${spRef((r['sp_payments'] as Map?) ?? const {})} · ${when(r['created_at'])}'
                               '${(r['reason'] ?? '').toString().isNotEmpty ? '\n${r['reason']}' : ''}'),
                           trailing: Text(sfz(r['amount_sfz'] as num?), style: const TextStyle(color: soft)),
                         ),
@@ -2029,4 +2030,14 @@ class _FeesLineState extends State<FeesLine> {
       const Text('. Paid by you, taken from each payment.', style: st),
     ]);
   }
+}
+
+/// The SchatzPay reference: the same one the customer sees in SchatzApp and
+/// on the checkout.
+String spRef(Map r) => '${r['sp_reference'] ?? r['reference'] ?? ''}';
+
+/// The merchant's own reference (API orders), when it differs.
+String? orderRef(Map r) {
+  final o = '${r['reference'] ?? ''}';
+  return o.isEmpty || o == spRef(r) || o.startsWith('LINK-') ? null : o;
 }

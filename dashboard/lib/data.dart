@@ -161,7 +161,7 @@ class Repo {
   static Future<List<Map<String, dynamic>>> refunds(String merchantId) async {
     final r = await sb
         .from('sp_refunds')
-        .select('*, sp_payments(reference)')
+        .select('*, sp_payments(reference, sp_reference)')
         .eq('merchant_id', merchantId)
         .order('created_at', ascending: false)
         .limit(500);

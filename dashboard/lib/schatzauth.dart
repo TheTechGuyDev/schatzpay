@@ -20,6 +20,14 @@ class _SchatzAuthPageState extends State<SchatzAuthPage> {
   Map<String, dynamic>? _d;
   String? _error;
   bool _busy = false;
+  double _ngnPerSfz = 0; // NGN for 1 SFZ
+
+  /// A ₦ price shown in Schatz (what the Merchant Wallet pays).
+  String _inSfz(dynamic ngn) {
+    final v = (ngn as num?) ?? 0;
+    if (_ngnPerSfz <= 0) return '… SFZ';
+    return sfz((v / _ngnPerSfz * 100).roundToDouble() / 100);
+  }
 
   static const _tabs = ['Dashboard', 'Plans', 'Monthly records', 'Developer API'];
 
@@ -27,6 +35,9 @@ class _SchatzAuthPageState extends State<SchatzAuthPage> {
   void initState() {
     super.initState();
     _load();
+    Repo.perSfz('NGN').then((v) {
+      if (mounted) setState(() => _ngnPerSfz = v);
+    });
   }
 
   Future<void> _load() async {
@@ -46,9 +57,9 @@ class _SchatzAuthPageState extends State<SchatzAuthPage> {
     final extra = Map<String, dynamic>.from(_d?['extra'] as Map? ?? {});
     final title = kind == 'plan' ? 'Buy ${plan!['name']} plan?' : 'Buy extra credits?';
     final body = kind == 'plan'
-        ? '${NumberFormat('#,##0').format(plan!['credits'])} credits for this month for ${naira(plan['price_ngn'])}, '
+        ? '${NumberFormat('#,##0').format(plan!['credits'])} credits for this month for ${_inSfz(plan['price_ngn'])} (≈ ${naira(plan['price_ngn'])}), '
             'paid in Schatz from your Merchant Wallet at today\'s rate. Monthly credits expire at the end of the month.'
-        : '${extra['credits']} extra credits for ${naira(extra['price_ngn'])}, paid in Schatz from your Merchant Wallet. '
+        : '${extra['credits']} extra credits for ${_inSfz(extra['price_ngn'])} (≈ ${naira(extra['price_ngn'])}), paid in Schatz from your Merchant Wallet. '
             'Extra credits never expire and are used after your monthly credits.';
     final ok = await confirm(context, title, body, ok: 'Buy');
     if (!ok || !mounted) return;
@@ -185,7 +196,7 @@ class _SchatzAuthPageState extends State<SchatzAuthPage> {
               const Text('Extra credits', style: TextStyle(color: ink, fontWeight: FontWeight.w700, fontSize: 16)),
               const SizedBox(height: 4),
               Text(
-                '${extra['credits']} credits for ${naira(extra['price_ngn'])}. Available with an active plan when you '
+                '${extra['credits']} credits for ${_inSfz(extra['price_ngn'])}. Available with an active plan when you '
                 'have fewer than ${extra['min_left']} extra credits left. One pack at a time.',
                 style: const TextStyle(color: soft),
               ),
@@ -216,9 +227,10 @@ class _SchatzAuthPageState extends State<SchatzAuthPage> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('${p['name']}', style: const TextStyle(color: ink, fontSize: 18, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 6),
-                Text(naira(p['price_ngn'] as num?),
+                Text(_inSfz(p['price_ngn']),
                     style: const TextStyle(color: brand, fontSize: 22, fontWeight: FontWeight.w800)),
-                const Text('per month, paid in Schatz', style: TextStyle(color: soft, fontSize: 12)),
+                Text('per month, paid from your Merchant Wallet (≈ ${naira(p['price_ngn'] as num?)})',
+                    style: const TextStyle(color: soft, fontSize: 12)),
                 const SizedBox(height: 10),
                 Text('${f.format(p['credits'])} codes a month', style: const TextStyle(color: ink)),
                 const Text('Unused credits expire at month end', style: TextStyle(color: soft, fontSize: 12)),

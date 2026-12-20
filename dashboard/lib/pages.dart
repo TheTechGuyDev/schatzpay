@@ -650,10 +650,21 @@ class _OverviewPageState extends State<OverviewPage> {
   /// A Schatz amount shown in Schatz (with the icon) or the local currency.
   Widget _amt(num v, {TextStyle? style}) {
     final cur = widget.m.localCurrency;
-    if (_show != 'SFZ' && cur.isNotEmpty && _localRate > 0) {
-      return Text(money(v * _localRate, cur), style: style);
+    if (_show != 'SFZ' && cur.isNotEmpty) {
+      final rate = _localRate > 0 ? _localRate : (cur == 'NGN' ? _rate : 0);
+      // The chosen currency, never Schatz under the wrong label.
+      if (rate <= 0) return Text('$cur …', style: style);
+      return Text(money(v * rate, cur), style: style);
     }
     return SfzAmount(v, style: style);
+  }
+
+  void _loadLocalRate() {
+    final cur = widget.m.localCurrency;
+    if (cur.isEmpty || _localRate > 0) return;
+    Repo.perSfz(cur).then((v) {
+      if (mounted && v > 0) setState(() => _localRate = v);
+    });
   }
 
   @override
@@ -705,10 +716,17 @@ class _OverviewPageState extends State<OverviewPage> {
           const Text('Merchant Wallet', style: TextStyle(color: Colors.white70, fontSize: 14)),
           const SizedBox(height: 6),
           // Managers cannot see the balance.
-          SfzAmount(widget.m.balance,
-              hidden: !widget.m.canSeeBalance,
-              style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w900)),
-          if (widget.m.canSeeBalance && widget.m.localCurrency.isNotEmpty && _localRate > 0)
+          // Follows "Show totals in" (Schatz or the business currency).
+          if (_show != 'SFZ' && widget.m.canSeeBalance)
+            _amt(widget.m.balance,
+                style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w900))
+          else
+            SfzAmount(widget.m.balance,
+                hidden: !widget.m.canSeeBalance,
+                style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w900)),
+          if (_show != 'SFZ' && widget.m.canSeeBalance)
+            Text('= ${sfz(widget.m.balance)}', style: const TextStyle(color: Colors.white70, fontSize: 15))
+          else if (widget.m.canSeeBalance && widget.m.localCurrency.isNotEmpty && _localRate > 0)
             Text('≈ ${money(widget.m.balance * _localRate, widget.m.localCurrency)}',
                 style: const TextStyle(color: Colors.white70, fontSize: 15))
           else if (_rate > 0 && widget.m.canSeeBalance)
@@ -740,7 +758,10 @@ class _OverviewPageState extends State<OverviewPage> {
             ChoiceChip(
               label: Text(widget.m.localCurrency),
               selected: _show != 'SFZ',
-              onSelected: (_) => setState(() => _show = widget.m.localCurrency),
+              onSelected: (_) {
+                setState(() => _show = widget.m.localCurrency);
+                _loadLocalRate(); // try again if the rate was not ready
+              },
             ),
           ]),
         ),

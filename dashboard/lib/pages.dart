@@ -12,6 +12,7 @@ import 'config.dart';
 import 'logo.dart';
 import 'data.dart';
 import 'kyc.dart';
+import 'schatzauth.dart';
 import 'support.dart';
 import 'alerts.dart';
 import 'ui.dart';
@@ -263,11 +264,12 @@ class _ShellState extends State<Shell> {
         (Icons.headset_mic_rounded, 'Customer Support', _m.canSupport),
         (Icons.fact_check_outlined, 'Audit log', _m.isBoss),
         (Icons.support_agent_rounded, 'Contact SchatzPay', _m.isBoss),
+        (Icons.verified_user_outlined, 'SchatzAuth', _m.isBoss),
       ];
 
   // Menu order (Customer Support under Blocked customers, Audit log under
   // Team, Contact SchatzPay last).
-  static const _order = [0, 1, 2, 3, 7, 4, 5, 8, 6, 9];
+  static const _order = [0, 1, 2, 3, 7, 4, 10, 5, 8, 6, 9];
 
   int get _firstPage {
     final i = _items.indexWhere((x) => x.$3);
@@ -446,6 +448,7 @@ class _ShellState extends State<Shell> {
           5 => TeamPage(m: _m),
           6 => SettingsPage(m: _m, onSaved: _changed),
           8 => AuditPage(m: _m),
+          10 => SchatzAuthPage(m: _m),
           9 => ContactSchatzPayPage(m: _m, onRead: () => setState(() => _inboxUnread = 0)),
           _ => CustomerSupportPage(m: _m, alerts: _alerts, onSettingsSaved: _changed),
         },

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'reply_assist.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
@@ -613,9 +614,18 @@ class _CaseViewState extends State<CaseView> {
     }
     if (_status == 'answering' && _mine) {
       return Container(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
         decoration: const BoxDecoration(border: Border(top: BorderSide(color: line))),
-        child: Row(children: [
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          ReplyAssist(
+            controller: _text,
+            scope: 'merchant',
+            merchantId: widget.m.id,
+            chatId: _id,
+            brand: brand,
+          ),
+          const SizedBox(height: 6),
+          Row(children: [
           IconButton(
             tooltip: 'Attach a file',
             onPressed: _busy ? null : _attach,
@@ -638,6 +648,7 @@ class _CaseViewState extends State<CaseView> {
             style: IconButton.styleFrom(backgroundColor: brand),
             icon: const Icon(Icons.send_rounded, color: Colors.white),
           ),
+          ]),
         ]),
       );
     }

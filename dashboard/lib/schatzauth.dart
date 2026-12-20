@@ -83,7 +83,9 @@ class _SchatzAuthPageState extends State<SchatzAuthPage> {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(padding: const EdgeInsets.all(24), children: [
+    // The dashboard shell already scrolls and pads each page, so this is a
+    // plain Column (a ListView here had no height and drew a blank page).
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const PageTitle('SchatzAuth', sub: 'Send verification codes to your customers inside SchatzApp.'),
       Wrap(spacing: 8, runSpacing: 8, children: [
         for (var i = 0; i < _tabs.length; i++)

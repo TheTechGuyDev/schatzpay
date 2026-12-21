@@ -20,6 +20,8 @@ String when(dynamic t) {
 /// Readable text from any server error.
 String errText(Object e) {
   if (e is PostgrestException) return e.message;
+  // Uploads: show the real reason, not "Something went wrong".
+  if (e is StorageException) return 'Upload failed: ${e.message}';
   if (e is FunctionException) {
     final d = e.details;
     if (d is Map && d['message'] != null) return '${d['message']}';

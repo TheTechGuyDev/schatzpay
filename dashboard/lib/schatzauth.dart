@@ -29,6 +29,14 @@ class _SchatzAuthPageState extends State<SchatzAuthPage> {
     return sfz((v / _ngnPerSfz * 100).roundToDouble() / 100);
   }
 
+  /// The same price in euros, shown to every merchant (1 SFZ = €0.01).
+  String _inEur(dynamic ngn) {
+    final v = (ngn as num?) ?? 0;
+    if (_ngnPerSfz <= 0) return '€…';
+    final eur = v / _ngnPerSfz / 100;
+    return '€${NumberFormat('#,##0.00').format(eur)}';
+  }
+
   static const _tabs = ['Dashboard', 'Plans', 'Monthly records', 'Developer API'];
 
   @override
@@ -57,9 +65,9 @@ class _SchatzAuthPageState extends State<SchatzAuthPage> {
     final extra = Map<String, dynamic>.from(_d?['extra'] as Map? ?? {});
     final title = kind == 'plan' ? 'Buy ${plan!['name']} plan?' : 'Buy extra credits?';
     final body = kind == 'plan'
-        ? '${NumberFormat('#,##0').format(plan!['credits'])} credits for this month for ${_inSfz(plan['price_ngn'])} (≈ ${naira(plan['price_ngn'])}), '
+        ? '${NumberFormat('#,##0').format(plan!['credits'])} credits for this month for ${_inSfz(plan['price_ngn'])} (≈ ${_inEur(plan['price_ngn'])}), '
             'paid in Schatz from your Merchant Wallet at today\'s rate. Monthly credits expire at the end of the month.'
-        : '${extra['credits']} extra credits for ${_inSfz(extra['price_ngn'])} (≈ ${naira(extra['price_ngn'])}), paid in Schatz from your Merchant Wallet. '
+        : '${extra['credits']} extra credits for ${_inSfz(extra['price_ngn'])} (≈ ${_inEur(extra['price_ngn'])}), paid in Schatz from your Merchant Wallet. '
             'Extra credits never expire and are used after your monthly credits.';
     final ok = await confirm(context, title, body, ok: 'Buy');
     if (!ok || !mounted) return;
@@ -229,7 +237,7 @@ class _SchatzAuthPageState extends State<SchatzAuthPage> {
                 const SizedBox(height: 6),
                 Text(_inSfz(p['price_ngn']),
                     style: const TextStyle(color: brand, fontSize: 22, fontWeight: FontWeight.w800)),
-                Text('per month, paid from your Merchant Wallet (≈ ${naira(p['price_ngn'] as num?)})',
+                Text('per month, paid from your Merchant Wallet (≈ ${_inEur(p['price_ngn'])})',
                     style: const TextStyle(color: soft, fontSize: 12)),
                 const SizedBox(height: 10),
                 Text('${f.format(p['credits'])} codes a month', style: const TextStyle(color: ink)),

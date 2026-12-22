@@ -16,6 +16,7 @@ import 'schatzauth.dart';
 import 'support.dart';
 import 'alerts.dart';
 import 'accounts.dart';
+import 'notices.dart';
 import 'ui.dart';
 
 // ===================================================================
@@ -268,7 +269,7 @@ class _ShellState extends State<Shell> {
         (Icons.fact_check_outlined, 'Audit log', _m.isBoss),
         (Icons.support_agent_rounded, 'Contact SchatzPay', _m.isBoss),
         (Icons.verified_user_outlined, 'SchatzAuth', _m.isBoss),
-        (Icons.point_of_sale_rounded, 'Merchant accounts', _m.isBoss),
+        (Icons.storefront_rounded, 'Merchant accounts', _m.isBoss),
       ];
 
   // Menu order (Customer Support under Blocked customers, Audit log under
@@ -281,6 +282,7 @@ class _ShellState extends State<Shell> {
   }
 
   SupportAlerts? _alerts;
+  late final Notices _notices = Notices(_m)..addListener(_alertsChanged);
   Timer? _beat;
   int _inboxUnread = 0; // Contact SchatzPay badge
   Timer? _inboxPoll;
@@ -371,6 +373,12 @@ class _ShellState extends State<Shell> {
     if (mounted) setState(() {});
   }
 
+  /// Opens a page and clears its notifications.
+  void _go(int i) {
+    setState(() => _page = i);
+    _notices.markRead(pageIndex: i);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -435,6 +443,8 @@ class _ShellState extends State<Shell> {
     _deb?.cancel();
     _alerts?.removeListener(_alertsChanged);
     _alerts?.dispose();
+    _notices.removeListener(_alertsChanged);
+    _notices.dispose();
     _beat?.cancel();
     _inboxPoll?.cancel();
     _inboxCh?.unsubscribe();
@@ -444,7 +454,7 @@ class _ShellState extends State<Shell> {
   Widget _pageBody() => ValueListenableBuilder<int>(
         valueListenable: _tick,
         builder: (_, t, _) => switch (_page) {
-          0 => OverviewPage(key: ValueKey('o$t'), m: _m, onOpen: (i) => setState(() => _page = i)),
+          0 => OverviewPage(key: ValueKey('o$t'), m: _m, onOpen: _go),
           1 => PaymentsPage(key: ValueKey('p$t'), m: _m),
           2 => RefundsPage(key: ValueKey('r$t'), m: _m),
           3 => BlockedPage(m: _m),
@@ -488,6 +498,10 @@ class _ShellState extends State<Shell> {
                   child: Text('Role: ${_m.roleLabel}',
                       style: const TextStyle(color: soft, fontSize: 12.5)),
                 ),
+                if (!drawer)
+                  NoticeBell(notices: _notices, onOpenPage: (i) {
+                    if (_items[i].$3) _go(i);
+                  }),
               ]),
             ),
             if (widget.merchants.length > 1 || widget.onCreate != null)
@@ -519,17 +533,16 @@ class _ShellState extends State<Shell> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     leading: Icon(_items[i].$1),
                     title: Text(_items[i].$2, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
-                    trailing: switch (i == 7 ? (_alerts?.count ?? 0) : i == 9 ? _inboxUnread : 0) {
+                    trailing: switch (i == 7
+                        ? (_alerts?.count ?? 0)
+                        : i == 9
+                            ? _inboxUnread
+                            : _notices.unreadFor(i)) {
                       0 => null,
-                      final n => Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(12)),
-                          child: Text('$n',
-                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800)),
-                        ),
+                      final n => countBubble(n),
                     },
                     onTap: () {
-                      setState(() => _page = i);
+                      _go(i);
                       if (drawer) Navigator.pop(context);
                     },
                   ),
@@ -591,6 +604,12 @@ class _ShellState extends State<Shell> {
       appBar: AppBar(
         backgroundColor: Colors.white,
         title: Text(_items[_page].$2),
+        actions: [
+          NoticeBell(notices: _notices, onOpenPage: (i) {
+            if (_items[i].$3) _go(i);
+          }),
+          const SizedBox(width: 6),
+        ],
       ),
       drawer: Drawer(child: _nav(drawer: true)),
       body: body,
@@ -1790,7 +1809,7 @@ class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
                     DropdownButtonFormField<String?>(
                       initialValue: _accountId,
                       isExpanded: true,
-                      decoration: field('Merchant account (optional)', icon: Icons.point_of_sale_rounded),
+                      decoration: field('Merchant account (optional)', icon: Icons.storefront_rounded),
                       items: [
                         const DropdownMenuItem<String?>(value: null, child: Text('None')),
                         for (final a in _accounts)

@@ -1,6 +1,7 @@
 // Merchant accounts (MP numbers) for in-person payments, their QR codes,
 // linked people, and the Customer Support on/off switch.
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:web/web.dart' as web;
@@ -9,6 +10,15 @@ import 'data.dart';
 import 'ui.dart';
 
 /// "Hostinger Lagos" or just "Hostinger".
+/// Alias box: at most 8 words and 40 characters; extra typing is ignored.
+final aliasLimit = TextInputFormatter.withFunction((o, n) {
+  final words = n.text.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length;
+  if (n.text.length > 40 || words > 8 || (words == 8 && n.text.endsWith(' ') && !o.text.endsWith(' '))) {
+    return o;
+  }
+  return n;
+});
+
 String accountLabel(String business, Map a) {
   final alias = '${a['alias'] ?? ''}'.trim();
   return alias.isEmpty ? business : '$business $alias';
@@ -176,7 +186,8 @@ class _MerchantAccountsPageState extends State<MerchantAccountsPage> {
       [for (final a in (_d?['accounts'] as List? ?? [])) Map<String, dynamic>.from(a as Map)];
   int get _limit => (_d?['limit'] as num?)?.toInt() ?? 8;
 
-  Future<String?> _ask(String title, String label, {String initial = '', String? helper}) {
+  Future<String?> _ask(String title, String label,
+      {String initial = '', String? helper, bool alias = false}) {
     final c = TextEditingController(text: initial);
     return showDialog<String>(
       context: context,
@@ -184,7 +195,12 @@ class _MerchantAccountsPageState extends State<MerchantAccountsPage> {
         title: Text(title),
         content: SizedBox(
           width: 420,
-          child: TextField(controller: c, autofocus: true, decoration: field(label, helper: helper)),
+          child: TextField(
+              controller: c,
+              autofocus: true,
+              // Alias: typing stops at 8 words / 40 characters.
+              inputFormatters: alias ? [aliasLimit] : null,
+              decoration: field(label, helper: helper)),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
@@ -208,7 +224,7 @@ class _MerchantAccountsPageState extends State<MerchantAccountsPage> {
 
   Future<void> _generate() async {
     final alias = await _ask('Generate account', 'Alias (optional)',
-        helper: 'Up to 8 words, e.g. Lagos, Ikeja, POS 2');
+        helper: 'Up to 8 words (40 characters), e.g. Lagos, Ikeja, POS 2', alias: true);
     if (alias == null) return;
     await _run(() async {
       await sb.rpc('sp_generate_account', params: {'p_merchant': widget.m.id, 'p_alias': alias});
@@ -217,7 +233,9 @@ class _MerchantAccountsPageState extends State<MerchantAccountsPage> {
 
   Future<void> _alias(Map a) async {
     final v = await _ask('Account alias', 'Alias (optional)',
-        initial: '${a['alias'] ?? ''}', helper: 'Up to 8 words. Leave empty to remove.');
+        initial: '${a['alias'] ?? ''}',
+        helper: 'Up to 8 words (40 characters). Leave empty to remove.',
+        alias: true);
     if (v == null) return;
     await _run(() async {
       await sb.rpc('sp_set_account_alias', params: {'p_account': a['id'], 'p_alias': v});
@@ -237,6 +255,31 @@ class _MerchantAccountsPageState extends State<MerchantAccountsPage> {
     await _run(() async {
       await sb.rpc('sp_unlink_person', params: {'p_account': a['id'], 'p_user': p['user_id']});
     }, 'Access removed');
+  }
+
+  /// Owner switches an account off (not searchable, can't be paid) or on.
+  /// An account suspended by SchatzPay Admin can only be reactivated by Admin.
+  Future<void> _toggle(Map a) async {
+    final off = a['status'] == 'active';
+    if (off) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text('Deactivate ${a['account_number']}?'),
+          content: const Text('Customers can\'t find or pay this account until you reactivate it. '
+              'Its payment history is kept.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            PrimaryButton('Deactivate', () => Navigator.pop(c, true), danger: true),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    await _run(() async {
+      await sb.rpc('sp_owner_set_account_status',
+          params: {'p_account': a['id'], 'p_active': !off});
+    }, off ? 'Account deactivated' : 'Account reactivated');
   }
 
   Future<void> _requestMore() async {
@@ -312,7 +355,7 @@ class _MerchantAccountsPageState extends State<MerchantAccountsPage> {
       ]),
       const SizedBox(height: 16),
       if (_accounts.isEmpty)
-        const Empty(Icons.point_of_sale_rounded, 'No accounts yet',
+        const Empty(Icons.storefront_rounded, 'No accounts yet',
             'Generate an account for each till, branch or payment point.'),
       for (final a in _accounts) _accountCard(business, a),
     ]);
@@ -331,7 +374,7 @@ class _MerchantAccountsPageState extends State<MerchantAccountsPage> {
               width: 44,
               height: 44,
               decoration: BoxDecoration(color: tint, borderRadius: BorderRadius.circular(12)),
-              child: const Icon(Icons.point_of_sale_rounded, color: brand),
+              child: const Icon(Icons.storefront_rounded, color: brand),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -342,11 +385,14 @@ class _MerchantAccountsPageState extends State<MerchantAccountsPage> {
                     style: const TextStyle(color: deep, fontWeight: FontWeight.w700, letterSpacing: 0.5)),
               ]),
             ),
-            if (suspended) const StatusChip('suspended'),
+            if (suspended) StatusChip(a['suspended_by_admin'] == true ? 'suspended' : 'inactive'),
           ]),
           const SizedBox(height: 8),
           Text('Received €$eur · ${a['payments'] ?? 0} payments',
               style: const TextStyle(color: soft, fontSize: 13)),
+          if (a['period_end'] != null)
+            Text('This total resets every 18 months. Next reset: ${_date(a['period_end'])}',
+                style: const TextStyle(color: soft, fontSize: 12)),
           const SizedBox(height: 10),
           Wrap(spacing: 8, runSpacing: 6, children: [
             OutlinedButton.icon(
@@ -368,6 +414,14 @@ class _MerchantAccountsPageState extends State<MerchantAccountsPage> {
                 onPressed: _busy ? null : () => _alias(a),
                 icon: const Icon(Icons.edit_rounded),
                 label: const Text('Alias'),
+              ),
+            if (widget.m.isOwner)
+              OutlinedButton.icon(
+                onPressed: _busy ? null : () => _toggle(a),
+                icon: Icon(suspended ? Icons.play_circle_outline_rounded : Icons.pause_circle_outline_rounded,
+                    color: suspended ? green : red),
+                label: Text(suspended ? 'Reactivate' : 'Deactivate',
+                    style: TextStyle(color: suspended ? green : red)),
               ),
             if (widget.m.isBoss && linked.length < 8)
               OutlinedButton.icon(
@@ -394,4 +448,9 @@ class _MerchantAccountsPageState extends State<MerchantAccountsPage> {
       ),
     );
   }
+}
+
+String _date(dynamic v) {
+  final d = DateTime.tryParse('$v');
+  return d == null ? '' : DateFormat('d MMM yyyy').format(d.toLocal());
 }

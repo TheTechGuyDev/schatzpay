@@ -77,6 +77,8 @@ class StatusChip extends StatelessWidget {
       'partially_refunded' => (tint, brand, 'Part refunded'),
       'expired' => (const Color(0xFFF1F1F4), soft, 'Expired'),
       'suspended' => (const Color(0xFFFDECEC), red, 'Suspended'),
+      'inactive' => (const Color(0xFFF1F1F4), soft, 'Inactive'),
+      'active' => (const Color(0xFFE7F7EE), green, 'Active'),
       'rejected' => (const Color(0xFFFDECEC), red, 'Rejected'),
       _ => (const Color(0xFFFDECEC), red, status.isEmpty ? '-' : status[0].toUpperCase() + status.substring(1)),
     };

@@ -33,8 +33,11 @@ class _SchatzAuthPageState extends State<SchatzAuthPage> {
   String _inEur(dynamic ngn) {
     final v = (ngn as num?) ?? 0;
     if (_ngnPerSfz <= 0) return '€…';
-    final eur = v / _ngnPerSfz / 100;
-    return '€${NumberFormat('#,##0.00').format(eur)}';
+    // Same rounding as the SFZ price, so 300 SFZ shows as €3 (no decimals).
+    final sfz = (v / _ngnPerSfz * 100).roundToDouble() / 100;
+    final eur = sfz / 100;
+    final whole = (eur - eur.roundToDouble()).abs() < 0.005;
+    return '€${NumberFormat(whole ? '#,##0' : '#,##0.00').format(whole ? eur.roundToDouble() : eur)}';
   }
 
   static const _tabs = ['Dashboard', 'Plans', 'Monthly records', 'Developer API'];

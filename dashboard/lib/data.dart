@@ -275,11 +275,12 @@ class Repo {
       });
 
   static Future<Map<String, dynamic>> createLink(String merchantId, num amount, String description,
-          {String currency = 'NGN'}) =>
+          {String currency = 'NGN', String? accountId}) =>
       _edge('dashboard/create-link', {
         'merchant_id': merchantId,
         'amount': amount,
         'currency': currency,
+        if (accountId != null) 'account_id': accountId,
         'description': description.trim().isEmpty ? null : description.trim(),
       });
 

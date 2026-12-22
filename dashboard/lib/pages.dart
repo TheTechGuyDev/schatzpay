@@ -15,6 +15,7 @@ import 'kyc.dart';
 import 'schatzauth.dart';
 import 'support.dart';
 import 'alerts.dart';
+import 'accounts.dart';
 import 'ui.dart';
 
 // ===================================================================
@@ -261,15 +262,18 @@ class _ShellState extends State<Shell> {
         (Icons.code_rounded, 'Developers', _m.isBoss),
         (Icons.groups_rounded, 'Team', _m.isBoss),
         (Icons.settings_rounded, 'Settings', _m.isBoss),
-        (Icons.headset_mic_rounded, 'Customer Support', _m.canSupport),
+        // Hidden for everyone while the owner has support turned off.
+        (Icons.headset_mic_rounded, 'Customer Support',
+            _m.canSupport && _m.row['support_enabled'] != false),
         (Icons.fact_check_outlined, 'Audit log', _m.isBoss),
         (Icons.support_agent_rounded, 'Contact SchatzPay', _m.isBoss),
         (Icons.verified_user_outlined, 'SchatzAuth', _m.isBoss),
+        (Icons.point_of_sale_rounded, 'Merchant accounts', _m.isBoss),
       ];
 
   // Menu order (Customer Support under Blocked customers, Audit log under
   // Team, Contact SchatzPay last).
-  static const _order = [0, 1, 2, 3, 7, 4, 10, 5, 8, 6, 9];
+  static const _order = [0, 1, 11, 2, 3, 7, 4, 10, 5, 8, 6, 9];
 
   int get _firstPage {
     final i = _items.indexWhere((x) => x.$3);
@@ -449,6 +453,7 @@ class _ShellState extends State<Shell> {
           6 => SettingsPage(m: _m, onSaved: _changed),
           8 => AuditPage(m: _m),
           10 => SchatzAuthPage(m: _m),
+          11 => MerchantAccountsPage(key: ValueKey('a$t'), m: _m),
           9 => ContactSchatzPayPage(m: _m, onRead: () => setState(() => _inboxUnread = 0)),
           _ => CustomerSupportPage(m: _m, alerts: _alerts, onSettingsSaved: _changed),
         },
@@ -1655,6 +1660,10 @@ class SettingsPage extends StatelessWidget {
           sub: submitted == null
               ? 'Complete your business verification below'
               : 'Verification submitted ${DateFormat('d MMM yyyy').format(submitted)}. Update anything and submit again.'),
+      if (m.isBoss) ...[
+        SupportToggleCard(m: m, onChanged: onSaved),
+        const SizedBox(height: 16),
+      ],
       KycWizard(
         merchant: m,
         onDone: () {
@@ -1688,6 +1697,26 @@ class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
   String? _error;
   String? _link;
   String? _ref;
+  // Optional: which merchant account (till / branch) this is for.
+  List<Map<String, dynamic>> _accounts = [];
+  String? _accountId;
+  String _business = '';
+
+  @override
+  void initState() {
+    super.initState();
+    sb.rpc('sp_accounts', params: {'p_merchant': widget.m.id}).then((r) {
+      final d = Map<String, dynamic>.from(r as Map);
+      if (!mounted) return;
+      setState(() {
+        _business = '${d['business_name'] ?? widget.m.name}';
+        _accounts = [
+          for (final a in (d['accounts'] as List? ?? []))
+            if ((a as Map)['status'] == 'active') Map<String, dynamic>.from(a)
+        ];
+      });
+    }).catchError((_) {});
+  }
 
   Future<void> _create() async {
     final a = num.tryParse(_amount.text.replaceAll(',', '').trim());
@@ -1700,7 +1729,8 @@ class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
       _error = null;
     });
     try {
-      final r = await Repo.createLink(widget.m.id, a, _desc.text, currency: _currency);
+      final r = await Repo.createLink(widget.m.id, a, _desc.text,
+          currency: _currency, accountId: _accountId);
       if (!mounted) return;
       if (r['success'] == true) {
         setState(() {
@@ -1755,6 +1785,23 @@ class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
                   ),
                   const SizedBox(height: 12),
                   TextField(controller: _desc, decoration: field('What is it for? (optional)', icon: Icons.notes_rounded)),
+                  if (_accounts.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String?>(
+                      initialValue: _accountId,
+                      isExpanded: true,
+                      decoration: field('Merchant account (optional)', icon: Icons.point_of_sale_rounded),
+                      items: [
+                        const DropdownMenuItem<String?>(value: null, child: Text('None')),
+                        for (final a in _accounts)
+                          DropdownMenuItem<String?>(
+                              value: '${a['id']}',
+                              child: Text('${accountLabel(_business, a)} · ${a['account_number']}',
+                                  overflow: TextOverflow.ellipsis)),
+                      ],
+                      onChanged: (v) => setState(() => _accountId = v),
+                    ),
+                  ],
                   if (_error != null) ...[
                     const SizedBox(height: 10),
                     Text(_error!, style: const TextStyle(color: red)),
@@ -1778,6 +1825,16 @@ class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
                 PrimaryButton('Create link', _create, busy: _busy),
               ]
             : [
+                // At the till: the customer scans this in SchatzApp.
+                TextButton.icon(
+                  onPressed: () => showQrDialog(context,
+                      title: 'Scan to pay',
+                      subtitle: widget.m.name,
+                      data: _link!,
+                      caption: 'Customer scans with SchatzApp. Works for 30 minutes, paid once.'),
+                  icon: const Icon(Icons.qr_code_2_rounded),
+                  label: const Text('Open as QR Code'),
+                ),
                 TextButton.icon(
                   onPressed: () => copy(context, _link!, 'Link copied'),
                   icon: const Icon(Icons.copy_rounded),

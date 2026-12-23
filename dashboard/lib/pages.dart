@@ -1727,11 +1727,15 @@ class _PaymentLinkDialogState extends State<PaymentLinkDialog> {
     sb.rpc('sp_accounts', params: {'p_merchant': widget.m.id}).then((r) {
       final d = Map<String, dynamic>.from(r as Map);
       if (!mounted) return;
+      // Owners, Directors and Managers pick from every active account;
+      // other staff only from the accounts they are linked to (none = no picker).
+      final seeAll = d['see_all'] == true;
       setState(() {
         _business = '${d['business_name'] ?? widget.m.name}';
         _accounts = [
           for (final a in (d['accounts'] as List? ?? []))
-            if ((a as Map)['status'] == 'active') Map<String, dynamic>.from(a)
+            if ((a as Map)['status'] == 'active' && (seeAll || a['linked_to_me'] == true))
+              Map<String, dynamic>.from(a)
         ];
       });
     }).catchError((_) {});
